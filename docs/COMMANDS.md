@@ -26,6 +26,9 @@ Session availability (Modes), together with Capability and the handler's checks:
 | `sarif-import <path>` |  |  | None | Any | Experimental | HostFileRead |
 | `driver-timeline <evtx-path> [result-id\|snapshot:directory ...]` |  |  | None | Any | Experimental | HostFileRead |
 | `driver-trust <file> <reference.json> [catalog\|-] [audit-result-id]` |  |  | None | Any | Experimental | HostFileRead |
+| `driver-address <mapper-result-id> <row-index> [result-id ...]` |  |  | None | Any | Experimental | None |
+| `driver-sessions <plan.json>` |  |  | None | Any | Experimental | HostFileRead |
+| `driver-handoff <result-id> <row-index> <bindings.json> <capture-file> [module-file] [/note <text>]` |  | `/note <value>` | None | Any | Experimental | HostFileRead |
 | `etl-import <path> [decimal-limit]` |  |  | None | Any | Experimental | HostFileRead |
 | `help [command\|ui]` |  |  | None | Any | Stable | None |
 | `status` |  |  | None | Any | Stable | None |

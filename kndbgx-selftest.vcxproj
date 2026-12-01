@@ -59,6 +59,9 @@
     <ClCompile Include="src\cmd\DriverEvidenceCmds.cpp" />
     <ClCompile Include="src\cmd\DriverTimelineCmd.cpp" />
     <ClCompile Include="src\cmd\DriverTrustCmd.cpp" />
+    <ClCompile Include="src\cmd\DriverAddressCmd.cpp" />
+    <ClCompile Include="src\cmd\DriverSessionsCmd.cpp" />
+    <ClCompile Include="src\cmd\DriverHandoffCmd.cpp" />
     <ClCompile Include="src\cmd\EtlEvidenceCmds.cpp" />
     <ClCompile Include="src\cmd\DebugActionCmds.cpp" />
     <ClCompile Include="src\engine\DataModel.cpp" />

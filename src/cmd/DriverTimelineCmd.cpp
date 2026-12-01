@@ -105,6 +105,11 @@ static void ReadTimelineEvents(Ctx &ctx)
 void DriverTimelineCommand(Ctx &ctx)
 {
     ReadTimelineEvents(ctx);
-    AppendTimelineSources(ctx);
+    // A failed EVTX read must not gain rows from the other sources: the command keeps
+    // reporting that its primary input was unreadable.
+    if (ctx.Out.Details.State == kncore::Status::Success || ctx.Out.Details.State == kncore::Status::Partial)
+    {
+        AppendTimelineSources(ctx);
+    }
 }
 }

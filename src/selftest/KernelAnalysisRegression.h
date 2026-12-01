@@ -1,5 +1,8 @@
 #pragma once
 #include "../core/DriverEvent.h"
+#include "../cmd/AddressEvidence.h"
+#include "../cmd/SessionCompare.h"
+#include "../cmd/IdaHandoff.h"
 
 #include "PureRegression.h"
 #include "../core/DriverEvidence.h"
@@ -380,5 +383,172 @@ inline void RunKernelAnalysisRegression(CheckFn check)
     {
         DeleteFileW(path.c_str());
     }
+
+    // The candidate range decides which references belong to it. An address one past the
+    // range end is a different object and must not be folded in.
+    knjson::Value candidateRow;
+    knjson::Parse(LR"({"kind":"MapperImage","baseAddress":"0xffff800000001000","size":"4096"})", &candidateRow);
+    const auto candidateRange = kncmd::evidence::CandidateFromRow(candidateRow);
+    check(candidateRange.Usable && candidateRange.Base == 0xffff800000001000ull && candidateRange.Size == 4096 &&
+              !candidateRange.SizeFromPeImage,
+          "investigation.candidate-range-uses-the-observed-mapping");
+    knjson::Value peSizedCandidate;
+    knjson::Parse(LR"({"kind":"MapperImage","baseAddress":"0xffff800000001000","size":"0","imageSize":"8192"})",
+                  &peSizedCandidate);
+    check(kncmd::evidence::CandidateFromRow(peSizedCandidate).SizeFromPeImage,
+          "investigation.pe-image-size-is-not-the-observed-mapping");
+    kncore::StoredResult candidate;
+    candidate.Id = L"mapper-fixture";
+    candidate.Data.CommandId = L"!mapper";
+    candidate.Data.Stamp = kncore::SessionStamp{L"fixture", 1, 2, 3, 4};
+    candidate.Data.Rows.Push(candidateRow);
+    kncore::StoredResult references;
+    references.Id = L"callbacks-fixture";
+    references.Data.CommandId = L"!callbacks";
+    references.Data.Stamp = candidate.Data.Stamp;
+    auto inside = knjson::Value::MakeObject();
+    inside.Set(L"kind", knjson::Value(L"RoutineObservation"));
+    inside.Set(L"family", knjson::Value(L"Notify.Process"));
+    inside.Set(L"routine", knjson::Value(L"0xffff800000001000"));
+    inside.Set(L"ownership", knjson::Value(L"ObservedImageRange"));
+    references.Data.Rows.Push(inside);
+    references.Data.Rows.Push(inside);
+    auto pastEnd = knjson::Value::MakeObject();
+    pastEnd.Set(L"kind", knjson::Value(L"RoutineObservation"));
+    pastEnd.Set(L"family", knjson::Value(L"Notify.Process"));
+    pastEnd.Set(L"routine", knjson::Value(L"0xffff800000002000"));
+    pastEnd.Set(L"ownership", knjson::Value(L"ObservedImageRange"));
+    references.Data.Rows.Push(pastEnd);
+    std::vector<std::pair<std::wstring, std::shared_ptr<const kncore::StoredResult>>> sources;
+    sources.emplace_back(references.Id, std::make_shared<const kncore::StoredResult>(references));
+    const auto hits = kncmd::evidence::ReferencesInRange(sources, candidate, candidateRange, candidate.Data.Stamp);
+    check(hits.size() == 2 && hits[0].Offset == 0 && hits[0].RoutineValue && !hits[0].Duplicate && hits[1].Duplicate,
+          "investigation.reference-range-end-and-repeats-are-distinguished");
+    check(kncmd::evidence::RoutineValuedField(L"routine") && !kncmd::evidence::RoutineValuedField(L"slot") &&
+              kncmd::evidence::OwnershipDerived(L"IncompleteModuleInventory"),
+          "investigation.routine-value-and-ownership-evidence-are-separate");
+
+    // A permission mask is not a read, and a reused PID is not the same process instance.
+    knjson::Value handleRow;
+    knjson::Parse(LR"({"kind":"ProcessHandle","targetPid":"42","targetCreateTime":"99","ownerPid":"7","grantedAccess":"0x1000"})",
+                  &handleRow);
+    uint32_t mask = 0;
+    std::wstring handleReason;
+    check(kncmd::sessions::HandleRowUsable(handleRow, L"42", L"99", &mask, &handleReason) && mask == 0x1000,
+          "investigation.handle-mask-is-read-as-a-32bit-mask");
+    check(!kncmd::sessions::HandleRowUsable(handleRow, L"42", L"100", &mask, &handleReason) &&
+              handleReason == L"TargetInstanceNotConfirmed",
+          "investigation.reused-pid-is-not-the-same-target-instance");
+    kncmd::sessions::HandlePhase emptyPhase, observedPhase;
+    observedPhase.Comparable = true;
+    observedPhase.Observations.push_back({L"handles-fixture", 0, L"7", L"99", 0x1000});
+    check(kncmd::sessions::CompareHandleMasks(emptyPhase, observedPhase).empty(),
+          "investigation.missing-handle-input-is-not-a-removal");
+    check(!kncmd::sessions::BaselineComparable(L"26100", L"1.0", L"4.0", L"26100", L"1.0", L"4.1") &&
+              kncmd::sessions::BaselineComparable(L"26100", L"1.0", L"4.0", L"26100", L"1.0", L"4.0"),
+          "investigation.version-difference-withholds-the-normal-baseline");
+
+    // A module-relative address is exported only when the capture, the module instance and
+    // the loaded file bytes are all identified.
+    const kncmd::handoff::ModuleRange fixtureModule{0xffff800000001000ull, 0x2000, L"demo"};
+    auto bindingsDocument = knjson::Value::MakeObject();
+    bindingsDocument.Set(L"schema", knjson::Value(L"kndbgx.load-bindings.v1"));
+    auto bindingEntry = knjson::Value::MakeObject();
+    bindingEntry.Set(L"captureId", knjson::Value(L"demo-stop-3"));
+    bindingEntry.Set(L"captureSha256", knjson::Value(std::wstring(64, L'a')));
+    bindingEntry.Set(L"moduleBase", knjson::Value(L"0xffff800000001000"));
+    bindingEntry.Set(L"imageSize", knjson::Value(L"0x2000"));
+    bindingEntry.Set(L"loadedFileSha256", knjson::Value(std::wstring(64, L'b')));
+    auto bindingEntries = knjson::Value::MakeArray();
+    bindingEntries.Push(bindingEntry);
+    bindingsDocument.Set(L"bindings", bindingEntries);
+    std::vector<kncmd::handoff::Binding> bindings;
+    std::wstring bindingReason;
+    check(kncmd::handoff::ParseBindings(bindingsDocument, &bindings, &bindingReason) && bindings.size() == 1 && bindings[0].Valid,
+          "investigation.binding-record-needs-capture-module-and-file");
+    kncmd::handoff::ModuleRange resolved;
+    std::wstring rangeReason;
+    check(kncmd::handoff::UniqueModuleRange({fixtureModule}, 0xffff800000001fff, &resolved, &rangeReason),
+          "investigation.last-module-byte-is-inside-the-range");
+    check(!kncmd::handoff::UniqueModuleRange({fixtureModule}, 0xffff800000003000, &resolved, &rangeReason) &&
+              rangeReason == L"AddressOutsideSingleModule",
+          "investigation.one-past-module-end-is-not-bound");
+    const auto bound = kncmd::handoff::PlanHandoff(0xffff800000001010, fixtureModule, bindings, std::wstring(64, L'a'),
+                                                  std::wstring(64, L'b'));
+    check(bound.FileBound && bound.Rva == 0x10, "investigation.capture-module-and-file-identity-bind-the-rva");
+    const auto otherFile = kncmd::handoff::PlanHandoff(0xffff800000001010, fixtureModule, bindings, std::wstring(64, L'a'),
+                                                      std::wstring(64, L'c'));
+    check(!otherFile.FileBound && otherFile.Reason == L"NoBindingForCaptureAndModuleInstance",
+          "investigation.same-name-file-is-not-bound-to-the-capture");
+    check(!kncmd::handoff::PlanHandoff(0xffff800000001010, fixtureModule, bindings, std::wstring(64, L'd'),
+                                       std::wstring(64, L'b')).FileBound,
+          "investigation.another-capture-is-not-bound");
+    std::wstring rangeProblem;
+    check(kncmd::handoff::ValidateReadRanges({{0x1000, 0x20}, {0x1020, 0x10}}, &rangeProblem),
+          "investigation.contiguous-acquired-ranges-are-kept");
+    check(!kncmd::handoff::ValidateReadRanges({{0x1000, 0x20}, {0x1010, 0x10}}, &rangeProblem) &&
+              rangeProblem == L"OverlappingRanges",
+          "investigation.overlapping-acquired-ranges-are-refused");
+    check(!kncmd::handoff::ValidateReadRanges({{0x1000, 0}}, &rangeProblem),
+          "investigation.zero-sized-acquired-range-is-refused");
+    knjson::Value memoryRows;
+    knjson::Parse(LR"([{"kind":"MemoryBytes","address":"0x1000","bytes":[65,66,null,null,69]},{"kind":"MemoryBytes","address":"0x1005","bytes":[70,71]},{"kind":"MemoryBytes","address":"0x1010","bytes":[null,null]}])",
+                  &memoryRows);
+    const auto acquired = kncmd::handoff::AcquiredRangesOf(memoryRows);
+    check(acquired.size() == 2 && acquired[0].Start == 0x1000 && acquired[0].Size == 2 && acquired[1].Start == 0x1004 &&
+              acquired[1].Size == 3,
+          "investigation.unread-bytes-are-not-exported-as-acquired");
+    check(kncmd::DispatchCommand(detached, L"driver-address missing-result 0").Data.State == Status::InvalidInput,
+          "investigation.address-command-needs-a-retained-result");
+    check(kncmd::DispatchCommand(detached, L"driver-handoff missing-result 0 missing.json missing.bin").Data.State == Status::InvalidInput,
+          "investigation.handoff-command-needs-a-retained-result");
+    // A mapper candidate row carries no bytes of its own, so the capture's retained memory
+    // rows are the only evidence of the ranges that were acquired around the candidate.
+    kncore::Result handoffMapperFixture;
+    handoffMapperFixture.CommandId = L"!mapper";
+    handoffMapperFixture.Stamp = kncore::SessionStamp{L"handoff-fixture", 7, 8, 9, 10};
+    handoffMapperFixture.Rows.Push(candidateRow);
+    kncore::Result handoffMemoryFixture;
+    handoffMemoryFixture.CommandId = L"!memory";
+    handoffMemoryFixture.Stamp = handoffMapperFixture.Stamp;
+    knjson::Value acquiredRows;
+    knjson::Parse(LR"([{"kind":"MemoryBytes","address":"0xffff800000003000","addressSpace":"virtual","bytes":[65,66,69]}])",
+                  &acquiredRows);
+    for (const auto &row : acquiredRows.Items())
+    {
+        handoffMemoryFixture.Rows.Push(row);
+    }
+    const std::wstring handoffBindings = path + L".bindings.json";
+    const auto handoffBindingsDoc = knutil::WideToUtf8(
+        LR"({"schema":"kndbgx.load-bindings.v1","bindings":[{"captureId":"other-capture","captureSha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","moduleBase":"0xffff800000001000","imageSize":"0x2000","loadedFileSha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}]})");
+    knutil::ArtifactWriter handoffBindingsWriter;
+    const bool handoffFiles = write(std::span(reinterpret_cast<const unsigned char *>(handoffBindingsDoc.data()), handoffBindingsDoc.size())) &&
+        handoffBindingsWriter.Open(handoffBindings) &&
+        handoffBindingsWriter.Write(std::span(reinterpret_cast<const unsigned char *>(handoffBindingsDoc.data()), handoffBindingsDoc.size())) &&
+        handoffBindingsWriter.Commit() &&
+        kncore::Results().Publish(L"handoff-mapper-fixture", handoffMapperFixture, L"") != nullptr &&
+        kncore::Results().Publish(L"handoff-memory-fixture", handoffMemoryFixture, L"") != nullptr;
+    const auto handoffBundle = handoffFiles
+        ? kncmd::DispatchCommand(detached, L"driver-handoff handoff-mapper-fixture 0 \"" + handoffBindings + L"\" \"" + path + L"\"")
+        : kncmd::CommandResult{};
+    bool captureReadsExported = false;
+    if (handoffFiles && handoffBundle.Data.Analysis.IsObject())
+    {
+        const auto document = handoffBundle.Data.Analysis.Get(L"idaHandoff");
+        const auto ranges = document.Get(L"readRanges").Items();
+        const auto handoffSources = document.Get(L"sources").Items();
+        captureReadsExported = ranges.size() == 1 && ranges[0].Get(L"start").AsString(L"") == L"0xffff800000003000" &&
+            ranges[0].Get(L"size").AsString(L"") == L"0x3" && !handoffSources.empty() &&
+            handoffSources[0].Get(L"collection").AsString(L"") == L"!mapper";
+    }
+    check(captureReadsExported,
+          "investigation.capture-reads-fill-an-unbound-candidate-and-its-source-collection");
+    if (handoffFiles)
+    {
+        DeleteFileW(handoffBindings.c_str());
+        DeleteFileW(path.c_str());
+    }
+    check(kncmd::DispatchCommand(detached, L"driver-sessions missing.json").Data.State == Status::IOError,
+          "investigation.session-plan-missing-file");
 }
 } // namespace knself

@@ -114,5 +114,8 @@ void KernelAnalysisCommand(Ctx &context);
 void DriverEvidenceCommand(Ctx &context);
 void DriverTimelineCommand(Ctx &context);
 void DriverTrustCommand(Ctx &context);
+void DriverAddressCommand(Ctx &context);
+void DriverSessionsCommand(Ctx &context);
+void DriverHandoffCommand(Ctx &context);
 void EtlEvidenceCommand(Ctx &context);
 } // namespace kncmd

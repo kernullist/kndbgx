@@ -53,13 +53,35 @@ Windows Event Log의 파일 조회로 명시적으로 선택된 EVTX만 읽는�
 
 조사 세션과 정상 세션 각각에 시작 전·실행 중·종료 후 스냅샷을 배정하고 Windows 빌드, 게임 버전, 안티치트 버전 및 게임 프로세스 인스턴스를 지정한다. `Snapshot.h` 비교 규칙을 바탕으로 각 세션 내부 변화를 먼저 구한 뒤 같은 구간의 변화를 나란히 표시한다. 모듈은 가능한 경우 파일 신원, 콜백은 계열 및 소유 모듈 상대 위치, 핸들은 대상 프로세스 인스턴스·소유자와 권한으로 대조한다. ASLR 주소와 재사용된 PID·핸들 값은 세션 간 식별자가 아니다.
 
+입력은 UTF-8 JSON `kndbgx.session-compare.v1` 한 건이다. `sessions`는 1~8개이고 각 항목은 고유한 `role`, `windowsBuild`, `gameVersion`, `antiCheatVersion`, `targetPid`, `targetCreateTime`과 `phases`를 가진다. `phases`의 `before`·`during`·`after`는 각각 최대 8개의 `snapshot:<디렉터리>` 또는 보관된 결과 ID를 나열한다. 조사 대상 세션의 `role`은 정확히 `investigation` 하나이고 나머지는 대조 세션이다. 역할을 입력 순서로 추정하지 않으며 이 역할이 없으면 입력 오류로 거부한다. `windowsBuild`·`gameVersion`·`antiCheatVersion`이 조사 세션과 모든 대조 세션에서 같을 때만 정상 기준선 일치를 판정하고, 다르거나 비어 있으면 보류한다. 대조 세션이 없으면 비교 불가로 표시한다. 한 시점에 스냅샷을 여러 개 나열하면 첫 번째만 비교에 쓰고 나머지는 제한 행으로 고지한다. 한 시점에 스냅샷이 없으면 그 전이는 변화 없음이 아니라 누락으로 표시한다.
+
+아래 예시는 디렉터리와 결과 ID를 자리 표시자로 쓴다. 스냅샷 디렉터리는 `snapshot:` 접두사 뒤에 디렉터리 이름을 쓰고, 나머지 문자열은 보관된 결과 ID다.
+
+```json
+{
+  "schema": "kndbgx.session-compare.v1",
+  "sessions": [
+    {"role": "investigation", "windowsBuild": "26100", "gameVersion": "1.2.3", "antiCheatVersion": "4.0.1",
+     "targetPid": "4242", "targetCreateTime": "133700000000000000",
+     "phases": {"before": ["<before capture>"],
+                "during": ["<during capture>"],
+                "after": ["<after capture>", "<retained handles result id>"]}},
+    {"role": "control", "windowsBuild": "26100", "gameVersion": "1.2.3", "antiCheatVersion": "4.0.1",
+     "targetPid": "4242", "targetCreateTime": "133700000000000000",
+     "phases": {"before": ["<before capture>"],
+                "during": ["<during capture>"],
+                "after": ["<after capture>"]}}
+  ]
+}
+```
+
 핸들 입력은 `src/cmd/ProcScanCmds.cpp`에서 수집한 `ProcessHandle` 결과 행이다. 각 시점에 원본 행과 수집 범위를 함께 저장한다. `targetPid`와 `targetCreateTime`이 지정한 게임 인스턴스와 모두 같아야 하며 `grantedAccess`는 32비트 권한 마스크로 읽는다. `ownerPid`만으로는 소유자 인스턴스를 특정할 수 없다. 같은 대상·정지 시점의 프로세스 목록에서 PID와 생성 시각을 유일하게 확인할 수 있을 때만 소유자를 연결한다. 시점이 다른 라이브 조회, 생성 시각 누락, 모호한 조인은 관측 행으로 남기되 권한 변화의 근거에서 제외한다. 세션 안에서는 양 끝의 동일 소유자·대상 인스턴스 쌍별로 관측된 마스크 집합을 비교한다. 개별 핸들의 권한이 바뀌었다고 단정하지 않는다. 정상 세션은 별도 인스턴스로 나란히 표시한다.
 
 비교표는 조사 변화, 대조 변화, 버전 차이, 확인 범위를 분리한다. 양쪽에서 반복된 행도 그대로 보여 준다. 한 시점의 컬렉션이 부분적이면 누락 행을 제거로 간주하지 않는다. 라이브 핸들을 수집할 수 없는 덤프는 ‘비교 불가’, 읽기 권한이 있어도 ‘실제 읽기 미확인’으로 표시한다. 버전 조합이 다르거나 미상일 때 정상 기준선 일치 판정을 보류한다.
 
 ## 5. IDA 분석 묶음
 
-선택한 후보의 원본 행과 메모에서 동일한 데이터 모델로 UTF-8 요약과 버전 있는 JSON을 생성한다. 내용은 캡처 식별자·관측 시각·선택 주소·관련 행·메모와 소유권 근거다. 파일 연결 근거가 있을 때만 파일 SHA-256·모듈 기준 주소·이미지 범위·RVA를 제공한다. 미귀속이면 캡처 내 주소와 실제 읽기에 성공한 구간만 기록한다. 읽지 않은 구간을 0으로 채워 확보한 바이트라고 보고하지 않는다.
+선택한 후보의 원본 행과 메모에서 동일한 데이터 모델로 UTF-8 요약과 버전 있는 JSON을 생성한다. 내용은 캡처 식별자·관측 시각·선택 주소·관련 행·메모와 소유권 근거다. 파일 연결 근거가 있을 때만 파일 SHA-256·모듈 기준 주소·이미지 범위·RVA를 제공한다. 미귀속이면 캡처 내 주소와 실제 읽기에 성공한 구간만 기록한다. 확보 구간은 같은 캡처의 보관된 메모리 읽기 행에서 모으므로 후보 행 자체에 바이트가 없어도 채워지며, 그런 행이 하나도 없으면 빈 배열과 함께 한계 행을 남긴다. `sources`의 `collection`은 선택한 결과를 만든 컬렉션(명령) 이름이고 `row`는 그 결과의 행 번호다. 읽지 않은 구간을 0으로 채워 확보한 바이트라고 보고하지 않는다.
 
 **내보내는 쪽의 연결 검사:** 후보 주소가 같은 캡처의 단 하나의 모듈 범위에 속해야 한다. 또한 대상 측 수집 기록 하나가 그 캡처 ID·모듈 인스턴스(베이스와 크기)와 로드 원본 파일 바이트의 SHA-256을 함께 식별해야 한다. 이 기록의 원본 행을 보존하고 별도로 제공된 파일의 SHA-256과 대조한다. 모두 맞을 때만 `후보 주소 − 모듈 베이스`를 RVA로 내보낸다. 기존 `driver-audit`가 계산한 분석 호스트 파일 해시, Sysmon의 경로와 해시만 있는 행, 같은 이름·크기 또는 사후에 같은 경로에서 읽은 파일은 모듈 인스턴스와의 연결 증거가 아니다. 필요한 수집 기록이 없거나 서로 충돌하면 RVA와 탐색용 파일 해시를 생략한다. 따라서 동명인 다른 파일을 분석가와 IDA 담당자가 똑같이 선택하더라도 캡처 주소를 그 파일에 연결할 수 없다.
 
@@ -78,7 +100,7 @@ Windows Event Log의 파일 조회로 명시적으로 선택된 EVTX만 읽는�
   "schema":"kndbgx.ida-handoff.v1", "captureId":"demo-stop-3",
   "observedAt":null, "address":"0xffff800000001010",
   "readRanges":[{"start":"0xffff800000001000","size":"0x20"},{"start":"0xffff800000002000","size":"0x10"}],
-  "sources":[{"inputSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","collection":"mapper","row":0}],
+  "sources":[{"inputSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","collection":"!mapper","row":0}],
   "note":"첫 구간의 후보. 두 구간 사이의 바이트는 읽지 못함."
 }
 ```

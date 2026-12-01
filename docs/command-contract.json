@@ -144,6 +144,47 @@
     "options": []
   },
   {
+    "name": "driver-address",
+    "group": "Files",
+    "summary": "expand one mapper candidate into the same-capture references inside its range",
+    "grammar": "driver-address <mapper-result-id> <row-index> [result-id ...]",
+    "support": "Experimental",
+    "capability": "None",
+    "targetModes": "Any",
+    "effectMask": 0,
+    "aliases": [],
+    "options": []
+  },
+  {
+    "name": "driver-sessions",
+    "group": "Files",
+    "summary": "compare before, during and after phases with a control session",
+    "grammar": "driver-sessions <plan.json>",
+    "support": "Experimental",
+    "capability": "None",
+    "targetModes": "Any",
+    "effectMask": 16,
+    "aliases": [],
+    "options": []
+  },
+  {
+    "name": "driver-handoff",
+    "group": "Files",
+    "summary": "export one selected candidate as a summary and an IDA handoff bundle",
+    "grammar": "driver-handoff <result-id> <row-index> <bindings.json> <capture-file> [module-file] [/note <text>]",
+    "support": "Experimental",
+    "capability": "None",
+    "targetModes": "Any",
+    "effectMask": 16,
+    "aliases": [],
+    "options": [
+      {
+        "name": "/note",
+        "takesValue": true
+      }
+    ]
+  },
+  {
     "name": "etl-import",
     "group": "Files",
     "summary": "import ETL event headers and provider metadata with size limits",
