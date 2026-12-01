@@ -1,4 +1,5 @@
 #pragma once
+#include "../core/DriverEvent.h"
 
 #include "PureRegression.h"
 #include "../core/DriverEvidence.h"
@@ -322,6 +323,10 @@ inline void RunKernelAnalysisRegression(CheckFn check)
     {
         DeleteFileW(path.c_str());
     }
+    check(DriverEventKind(L"Service Control Manager", L"System", L"7045", L"kernel mode driver", L"x.sys") == L"DriverServiceRegistration" &&
+          DriverEventKind(L"Microsoft-Windows-CodeIntegrity", L"Microsoft-Windows-CodeIntegrity/Operational", L"3077", L"", L"x.sys") == L"LoadAttemptBlocked" &&
+          DriverEventKind(L"Microsoft-Windows-Sysmon", L"Microsoft-Windows-Sysmon/Operational", L"6", L"", L"x.sys") == L"DriverLoadObserved" &&
+          DriverEventKind(L"Other", L"System", L"6", L"", L"x.sys").empty(), "investigation.registration-block-and-load-remain-distinct");
     auto filePe = PeFixture(true);
     filePe.resize(0x600);
     filesValid = write(filePe);
@@ -329,6 +334,46 @@ inline void RunKernelAnalysisRegression(CheckFn check)
     check(filesValid && fileAudit.Data.State == Status::Success &&
               fileAudit.Data.Rows.Items().back().Get(L"sha256").AsString(L"").size() == 64,
           "kernel.driver-file-audit-hash-and-signature-adapter");
+    if (filesValid)
+    {
+        const std::wstring reference = path + L".json";
+        const auto digest = fileAudit.Data.Rows.Items().back().Get(L"sha256").AsString(L"");
+        const auto doc = knutil::WideToUtf8(L"{\"schema\":\"kndbgx.driver-reference.v1\",\"source\":\"fixture\",\"revision\":\"1\",\"asOf\":\"2026-01-01\",\"entries\":[{\"kind\":\"maliciousHash\",\"sha256\":\"" + digest + L"\"}]}" );
+        knutil::ArtifactWriter list;
+        const bool created = list.Open(reference) && list.Write(std::span(reinterpret_cast<const unsigned char *>(doc.data()), doc.size())) && list.Commit();
+        const auto card = created ? kncmd::DispatchCommand(detached, L"driver-trust \"" + path + L"\" \"" + reference + L"\"") : kncmd::CommandResult{};
+        const auto text = card.Data.Rows.Write();
+        check(created && card.Data.State == Status::Success && text.find(L"MaliciousFileHashMatch") != text.npos &&
+              text.find(L"Not established by file evidence") != text.npos && text.find(L"Unverified") != text.npos,
+              "investigation.hash-match-does-not-prove-abuse-or-memory-identity");
+        const auto missingCatalog = path + L".missing.cat";
+        const auto partial = created ? kncmd::DispatchCommand(detached, L"driver-trust \"" + path + L"\" \"" + reference + L"\" \"" + missingCatalog + L"\"") : kncmd::CommandResult{};
+        bool identified = false;
+        for (const auto &limit : partial.Data.Limitations.Items())
+            if (limit.Get(L"catalog").AsString(L"") == missingCatalog && !limit.Get(L"reason").AsString(L"").empty()) identified = true;
+        check(created && identified && partial.Data.State == Status::Partial && !partial.Data.Collected.Complete &&
+              partial.Data.Rows.Write().find(L"MaliciousFileHashMatch") != std::wstring::npos,
+              "investigation.unavailable-selected-catalog-keeps-hash-and-reports-partial");
+        const std::wstring vulnerableList = path + L".vulnerable.json";
+        const auto vulnerableDoc = knutil::WideToUtf8(
+            LR"({"schema":"kndbgx.driver-reference.v1","source":"fixture","revision":"1","asOf":"2026-01-01","entries":[{"kind":"vulnerableVersion","publisher":"Example Lab","product":"Demo","fileName":"demo.sys","min":"1.2.0.0","max":"1.2.3.9"}]})");
+        knutil::ArtifactWriter vulnerable;
+        const bool vulnerableCreated =
+            vulnerable.Open(vulnerableList) &&
+            vulnerable.Write(std::span(reinterpret_cast<const unsigned char *>(vulnerableDoc.data()), vulnerableDoc.size())) &&
+            vulnerable.Commit();
+        const auto vulnerableCard = vulnerableCreated
+                                        ? kncmd::DispatchCommand(detached, L"driver-trust \"" + path + L"\" \"" + vulnerableList + L"\"")
+                                        : kncmd::CommandResult{};
+        const auto vulnerableText = vulnerableCard.Data.Rows.Write();
+        check(vulnerableCreated && vulnerableCard.Data.State == Status::Partial &&
+              vulnerableText.find(L"PublisherUnverified") != vulnerableText.npos &&
+              vulnerableText.find(L"VulnerableVersionMatch") == vulnerableText.npos &&
+              vulnerableText.find(L"FilenameOnly") == vulnerableText.npos,
+              "investigation.unverified-publisher-defers-version-judgment");
+        if (vulnerableCreated) DeleteFileW(vulnerableList.c_str());
+        if (created) DeleteFileW(reference.c_str());
+    }
     check(filesValid && kncmd::DispatchCommand(detached, L"etl-import \"" + path + L"\"").Data.State == Status::IOError,
           "kernel.etl-corrupt-file-rejected-by-native-reader");
     if (filesValid)

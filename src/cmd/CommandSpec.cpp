@@ -128,6 +128,8 @@ const std::vector<CommandSpec> &CommandSpecs()
          1,
          {},
          DriverEvidenceCommand},
+        {L"driver-timeline", {}, L"Files", L"inspect separate driver observations from a selected EVTX", L"driver-timeline <evtx-path> [result-id|snapshot:directory ...]", Effect::HostFileRead, Capability::None, SupportLevel::Experimental, 1, 9, {}, DriverTimelineCommand},
+        {L"driver-trust", {}, L"Files", L"compare selected driver bytes with offline signatures and a pinned reference list", L"driver-trust <file> <reference.json> [catalog|-] [audit-result-id]", Effect::HostFileRead, Capability::None, SupportLevel::Experimental, 2, 4, {}, DriverTrustCommand},
         {L"etl-import",
          {},
          L"Files",

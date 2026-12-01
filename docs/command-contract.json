@@ -120,6 +120,30 @@
     "options": []
   },
   {
+    "name": "driver-timeline",
+    "group": "Files",
+    "summary": "inspect separate driver observations from a selected EVTX",
+    "grammar": "driver-timeline <evtx-path> [result-id|snapshot:directory ...]",
+    "support": "Experimental",
+    "capability": "None",
+    "targetModes": "Any",
+    "effectMask": 16,
+    "aliases": [],
+    "options": []
+  },
+  {
+    "name": "driver-trust",
+    "group": "Files",
+    "summary": "compare selected driver bytes with offline signatures and a pinned reference list",
+    "grammar": "driver-trust <file> <reference.json> [catalog|-] [audit-result-id]",
+    "support": "Experimental",
+    "capability": "None",
+    "targetModes": "Any",
+    "effectMask": 16,
+    "aliases": [],
+    "options": []
+  },
+  {
     "name": "etl-import",
     "group": "Files",
     "summary": "import ETL event headers and provider metadata with size limits",

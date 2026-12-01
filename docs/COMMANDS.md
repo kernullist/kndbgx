@@ -24,6 +24,8 @@ Session availability (Modes), together with Capability and the handler's checks:
 | `triage crash\|hang\|io\|power\|memory\|wdf\|network\|devices [module]` |  |  | KernelX64 | DumpAndLive | Experimental | TargetRead, SessionContextChange, SymbolResolution |
 | `driver-audit <path>` |  |  | None | Any | Experimental | HostFileRead |
 | `sarif-import <path>` |  |  | None | Any | Experimental | HostFileRead |
+| `driver-timeline <evtx-path> [result-id\|snapshot:directory ...]` |  |  | None | Any | Experimental | HostFileRead |
+| `driver-trust <file> <reference.json> [catalog\|-] [audit-result-id]` |  |  | None | Any | Experimental | HostFileRead |
 | `etl-import <path> [decimal-limit]` |  |  | None | Any | Experimental | HostFileRead |
 | `help [command\|ui]` |  |  | None | Any | Stable | None |
 | `status` |  |  | None | Any | Stable | None |
