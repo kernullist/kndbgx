@@ -8,6 +8,7 @@
 #include <bit>
 #include <map>
 #include <span>
+#include <set>
 
 namespace kncore
 {
@@ -15,6 +16,55 @@ static_assert(sizeof(FWPS_FILTER3) == 0x40 && offsetof(FWPS_FILTER3, filterCondi
               offsetof(FWPS_FILTER3, action) == 0x28 && offsetof(FWPS_FILTER3, context) == 0x30);
 static_assert(sizeof(FWPS_FILTER_CONDITION0) == 0x18 && offsetof(FWPS_FILTER_CONDITION0, conditionValue) == 8);
 static_assert(sizeof(FWP_VALUE0) == 16 && sizeof(FWP_BYTE_BLOB) == 16 && sizeof(FWP_RANGE0) == 32);
+
+struct WfpSelection
+{
+    std::set<std::wstring> Kinds;
+
+    static std::optional<WfpSelection> Parse(std::span<const std::wstring> args)
+    {
+        WfpSelection selection;
+        if (args.empty())
+        {
+            selection.Kinds.insert(L"filters");
+        }
+        for (const auto &kind : args)
+        {
+            if (kind != L"filters" && kind != L"callouts" && kind != L"providers" && kind != L"sublayers" && kind != L"layers")
+            {
+                return {};
+            }
+            selection.Kinds.insert(kind);
+        }
+        return selection;
+    }
+
+    bool RuntimeCallouts() const
+    {
+        return Kinds.contains(L"filters") || Kinds.contains(L"callouts");
+    }
+
+    bool NeedsTable(unsigned type) const
+    {
+        // A runtime filter joins the BFE filter, provider, layer and sublayer.
+        // The callout key for that comparison comes from the runtime key table.
+        switch (type)
+        {
+        case 0:
+            return Kinds.contains(L"providers") || Kinds.contains(L"sublayers") || RuntimeCallouts();
+        case 2:
+            return Kinds.contains(L"sublayers") || Kinds.contains(L"filters");
+        case 3:
+            return Kinds.contains(L"layers") || Kinds.contains(L"filters");
+        case 4:
+            return Kinds.contains(L"callouts");
+        case 5:
+            return Kinds.contains(L"filters");
+        default:
+            return false;
+        }
+    }
+};
 
 inline bool WfpTerminalRead(Status state)
 {
@@ -168,6 +218,10 @@ class WfpReader
     const TargetArchitecture &Architecture;
     WalkBudget &Budget;
     std::map<std::tuple<uint32_t, uint64_t, bool>, knjson::Value> ValueCache;
+    bool ValidDirectory(uint64_t address, uint64_t extent) const
+    {
+        return Architecture.KernelPointer(address) && ValidRange(address, extent);
+    }
     static constexpr size_t MaximumConditionUnits = 2 * 1024 * 1024;
     static constexpr size_t MaximumRowUnits = 4 * 1024 * 1024;
     size_t ConditionUnits = 0;
@@ -485,7 +539,8 @@ struct WfpHashEntry
     uint64_t Internal = 0;
 };
 
-inline std::optional<uint64_t> WfpBucketHead(WfpReader &read, uint64_t directory, uint32_t tableSize, uint32_t index)
+template <typename Reader>
+std::optional<uint64_t> WfpBucketHead(Reader &read, uint64_t directory, uint32_t tableSize, uint32_t index)
 {
     if (index >= tableSize || tableSize < 128 || tableSize > 65536)
     {
@@ -504,13 +559,40 @@ inline std::optional<uint64_t> WfpBucketHead(WfpReader &read, uint64_t directory
         directory = *segment;
         index = adjusted ^ (1u << bit);
     }
-    if (!read.Architecture.KernelPointer(directory) || !ValidRange(directory, uint64_t(index) * 16 + 16))
+    if (!read.ValidDirectory(directory, uint64_t(index) * 16 + 16))
     {
         read.Budget.Stop(Status::Partial, L"WfpInvalidBucketDirectory");
         return std::nullopt;
     }
     return directory + uint64_t(index) * 16;
 }
+
+// Both RTL dynamic hash tables split at multiples of 128 buckets. Fetch one
+// contiguous group per read and keep the original per-bucket link checks.
+struct WfpBucketGroup
+{
+    uint64_t Base = 0;
+    std::vector<unsigned char> Links;
+
+    template <typename Reader>
+    bool Load(Reader &read, uint64_t directory, uint32_t size, uint32_t index)
+    {
+        const auto start = WfpBucketHead(read, directory, size, index);
+        const auto length = (std::min)(128u, size - index) * 16u;
+        if (!start)
+        {
+            return false;
+        }
+        auto bytes = read.Bytes(*start, length);
+        if (!bytes)
+        {
+            return false;
+        }
+        Base = *start;
+        Links = std::move(*bytes);
+        return true;
+    }
+};
 
 template <typename Visitor>
 bool WalkWfpFilters(WfpReader &read, uint64_t table, uint32_t nameSpace, uint32_t layerCount, Visitor visit,
@@ -537,21 +619,22 @@ bool WalkWfpFilters(WfpReader &read, uint64_t table, uint32_t nameSpace, uint32_
     budget.Report.Collected.Expected += count;
     uint64_t observedNonempty = 0;
     std::set<uint64_t> ids;
+    WfpBucketGroup group;
     for (uint32_t i = 0; i < size && read.Check(); ++i)
     {
-        const auto head = WfpBucketHead(read, directory, size, i);
-        const auto links = head ? read.Bytes(*head, 16) : std::nullopt;
-        if (!links)
+        if (i % 128 == 0 && !group.Load(read, directory, size, i))
         {
             return false;
         }
-        auto next = WfpInteger(*links, 0, 8);
-        auto previous = *head;
-        if (next != *head)
+        const auto offset = (i % 128) * 16;
+        const auto head = group.Base + offset;
+        auto next = WfpInteger(group.Links, offset, 8);
+        auto previous = head;
+        if (next != head)
         {
             ++observedNonempty;
         }
-        while (next != *head)
+        while (next != head)
         {
             if (!budget.Consume(next, read.Architecture))
             {
@@ -594,7 +677,7 @@ bool WalkWfpFilters(WfpReader &read, uint64_t table, uint32_t nameSpace, uint32_
             previous = next;
             next = WfpInteger(*header, 0, 8);
         }
-        if (WfpInteger(*links, 8, 8) != previous)
+        if (WfpInteger(group.Links, offset + 8, 8) != previous)
         {
             return budget.Stop(Status::Partial, L"WfpHashTailMismatch");
         }

@@ -158,6 +158,7 @@ bool WalkPageTables(kncore::TargetReader &reader, const kncore::TargetArchitectu
             {
                 // Not present at this level.
                 walk.Present = false;
+                walk.NonPresentEntry = true;
                 walk.Error = L"mapping not present";
                 break;
             }

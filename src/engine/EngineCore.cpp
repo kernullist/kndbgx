@@ -441,7 +441,8 @@ void DbgSession::Shutdown()
     ReleaseAll();
 }
 
-kncore::TransferResult DbgSession::TransferMemory(kncore::AddressSpace space, bool write, ULONG64 address, void *buffer, ULONG length)
+kncore::TransferResult DbgSession::TransferMemory(kncore::AddressSpace space, bool write, ULONG64 address, void *buffer, ULONG length,
+                                                 bool uncached)
 {
     auto *const telemetry = write ? nullptr : kncore::CurrentReadTelemetry;
     const auto readStart = telemetry ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -512,7 +513,8 @@ kncore::TransferResult DbgSession::TransferMemory(kncore::AddressSpace space, bo
         {
             ULONG moved = 0;
             const HRESULT hr = write ? dataSpaces_->WriteVirtual(address, buffer, length, &moved)
-                                     : dataSpaces_->ReadVirtual(address, buffer, length, &moved);
+                               : uncached ? dataSpaces_->ReadVirtualUncached(address, buffer, length, &moved)
+                                          : dataSpaces_->ReadVirtual(address, buffer, length, &moved);
             result = kncore::TransferStatus(length, moved, static_cast<int32_t>(hr));
         }
         result.Error.Operation = write ? L"WriteMemory" : L"ReadMemory";
@@ -606,6 +608,19 @@ kncore::ReadResult DbgSession::Read(kncore::AddressSpace space, uint64_t address
         result.Valid.resize(length, 0);
         std::fill_n(result.Valid.begin(), transfer.Transferred, static_cast<unsigned char>(1));
     }
+    return result;
+}
+
+kncore::ReadResult DbgSession::ReadProbe(uint64_t address)
+{
+    // Sparse two-byte probes must not populate a virtual cache page per candidate.
+    kncore::ReadResult result;
+    result.Address = address;
+    result.Bytes.resize(2);
+    const auto transfer = TransferMemory(kncore::AddressSpace::Virtual, false, address, result.Bytes.data(), 2, true);
+    static_cast<kncore::TransferResult &>(result) = transfer;
+    result.Valid.resize(2, 0);
+    std::fill_n(result.Valid.begin(), transfer.Transferred, static_cast<unsigned char>(1));
     return result;
 }
 

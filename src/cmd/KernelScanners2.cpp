@@ -296,6 +296,11 @@ void CpuQueues(Ctx &ctx, bool timers)
                 }
                 if (timers)
                 {
+                    if (!dpc)
+                    {
+                        row.Set(L"unavailableReason", knjson::Value(!rawDpc ? L"TimerDpcFieldUnreadable" :
+                            !timerKeys ? L"TimerDpcProfileOrKeysUnavailable" : L"TimerDpcUnverified"));
+                    }
                     row.Set(L"decode", knjson::Value(!timerKeys ? L"Timer DPC profile or keys unavailable" :
                         !dpc ? L"Encoded DPC unavailable or invalid" : *dpc == 0 ? L"Verified encoded NULL DPC" : L"Verified encoded DPC"));
                     row.Set(L"decoderProfile", timerKeys ? knjson::Value(kncore::KernelSymbolProfile28000Id) : knjson::Value());
@@ -417,6 +422,29 @@ void ScanAlpc(Ctx &ctx)
         fields.State = layout.Field(L"nt", L"_ALPC_PORT", L"u1.State");
         fields.Initialized = layout.Field(L"nt", L"_ALPC_PORT", L"u1.s1.Initialized");
         fields.Type = layout.Field(L"nt", L"_ALPC_PORT", L"u1.s1.Type");
+        fields.Disconnected = layout.Field(L"nt", L"_ALPC_PORT", L"u1.s1.Disconnected");
+        if (!fields.Disconnected)
+        {
+            ctx.Out.AddLine(L"[alpc.layout] " + layout.Diagnostic());
+        }
+        fields.Closed = layout.Field(L"nt", L"_ALPC_PORT", L"u1.s1.Closed");
+        if (!fields.Closed)
+        {
+            ctx.Out.AddLine(L"[alpc.layout] " + layout.Diagnostic());
+        }
+        const auto closePort = layout.Address(L"nt", L"AlpcpClosePort");
+        const auto ntIdentity = layout.Identity(L"nt");
+        if (closePort && ntIdentity && kncore::build3501::Nt(*ntIdentity) &&
+            *closePort == ntIdentity->Base + 0x927b30)
+        {
+            const auto code = setup.Read(kncore::AddressSpace::Virtual, *closePort + 0xcd, 0x2b);
+            static constexpr unsigned char expected[] = {
+                0x48,0x8b,0x4f,0x18,0xb8,0,0,0,0,0xf6,0xc1,1,0x48,0x0f,0x44,0xc1,
+                0x48,0x85,0xc0,0x74,0x0f,0xba,0x41,0x6c,0x70,0x63,0xe8,0x44,0x03,0x9d,0xff,
+                0x48,0x83,0x4f,0x18,1,0x83,0x8f,0xa0,1,0,0,0x40};
+            fields.TaggedOwnerReleaseVerified = kncore::ExactBytes(code, sizeof(expected)) &&
+                std::equal(code.Bytes.begin(), code.Bytes.end(), std::begin(expected));
+        }
         fields.Connection = indirectConnection;
         fields.Server = layout.Field(L"nt", L"_ALPC_COMMUNICATION_INFO", L"ServerCommunicationPort");
         fields.Client = layout.Field(L"nt", L"_ALPC_COMMUNICATION_INFO", L"ClientCommunicationPort");
@@ -456,9 +484,15 @@ void ScanAlpc(Ctx &ctx)
                         kncore::ParseUnsigned(row.Get(L"ownerProcess").AsString(L""), 16, &ownerAddress);
                         const auto owner = owners.find(ownerAddress);
                         row.Set(L"owner", owner != owners.end() ? owner->second->ToJson() : knjson::Value());
-                        if (owner == owners.end() || !owner->second->PidKnown || !owner->second->ImageKnown)
+                        if (row.Get(L"ownerState").AsString(L"") == L"Present" &&
+                            (owner == owners.end() || !owner->second->PidKnown || !owner->second->ImageKnown))
                         {
-                            ++budget.Report.Collected.Unknown;
+                            row.Set(L"ownerState", knjson::Value(L"ProcessUnavailable"));
+                            if (!row.Get(L"fieldsIncomplete").AsBool(false))
+                            {
+                                ++budget.Report.Collected.Unknown;
+                            }
+                            row.Set(L"fieldsIncomplete", knjson::Value(true));
                         }
                         EmitRow(ctx, budget, row);
                     });
@@ -481,7 +515,7 @@ void ScanAlpc(Ctx &ctx)
         }
         budget.Report.Limitations.Push(knjson::Value(L"Initialized ports linked in AlpcpPortList only; detached, freed and not-yet-linked "
             L"objects are outside this collection. Names follow verified parent directories, at most 32 components and 4096 directories. "
-            L"Blocking debugger calls can exceed the shared 180-second traversal bound."));
+            L"Closed ports can remain linked after releasing their owner. Blocking reads may exceed the reported walk limit."));
         FinishCollection(ctx, budget);
         return;
     }
@@ -747,6 +781,7 @@ void ScanModuleIntegrity(Ctx &ctx)
 
 void ScanMinifilters(Ctx &ctx)
 {
+    const auto started = std::chrono::steady_clock::now();
     kncore::WalkBudget budget;
     kncore::TargetArchitecture architecture;
     if (!BeginCollection(ctx, budget, architecture, L"TargetMemory:FltGlobals.FrameList"))
@@ -780,8 +815,8 @@ void ScanMinifilters(Ctx &ctx)
     const auto pre = layout.Field(L"fltmgr", L"_FLT_OPERATION_REGISTRATION", L"PreOperation");
     const auto post = layout.Field(L"fltmgr", L"_FLT_OPERATION_REGISTRATION", L"PostOperation");
     ULONG operationSize = 0;
-    const bool operationLayout = layout.TypeSize(L"fltmgr", L"_FLT_OPERATION_REGISTRATION", &operationSize) && operationSize <= 256 &&
-                                 major && major->Size == 1 && pre && pre->Size == 8 && post && post->Size == 8;
+    const bool operationLayout = layout.TypeSize(L"fltmgr", L"_FLT_OPERATION_REGISTRATION", &operationSize) &&
+                                 kncore::ValidMinifilterOperation(operationSize, major, pre, post);
     if (!globals || !frameHead || frameHead->Size != 16 || !frameLink || frameLink->Size != 16 || !filterHead || filterHead->Size != 16 ||
         !filterLink || filterLink->Size != 16 || !kncore::ValidRange(*globals, static_cast<uint64_t>(frameHead->Offset) + frameHead->Size))
     {
@@ -794,6 +829,9 @@ void ScanMinifilters(Ctx &ctx)
     }
     const auto owners = knengine::CollectOwnershipIndex(ctx.Session);
     kncore::StartMinifilterTraversal(budget);
+    kncore::QueueReadMeter meter(ctx.Session);
+    kncore::QueueReadCache record(meter, budget, architecture,
+                                  budget.Report.Consistency == L"stopped" || budget.Report.Consistency == L"dump");
     kncore::WalkList(
         ctx.Session, *globals + frameHead->Offset, architecture, budget,
         [&](uint64_t frameEntry)
@@ -851,7 +889,12 @@ void ScanMinifilters(Ctx &ctx)
                             break;
                         }
                         const auto operation = *operationArray + static_cast<uint64_t>(i) * operationSize;
-                        const auto mj = kncore::ReadField(ctx.Session, operation, major);
+                        record.PrepareRecord(operation, {major, pre, post});
+                        if (budget.Stopped)
+                        {
+                            break;
+                        }
+                        const auto mj = kncore::ReadField(record, operation, major);
                         if (!mj)
                         {
                             ++budget.Report.Collected.Unreadable;
@@ -866,7 +909,7 @@ void ScanMinifilters(Ctx &ctx)
                         for (const auto &slot : {std::pair(L"Minifilter.PreOperation", pre), std::pair(L"Minifilter.PostOperation", post)})
                         {
                             auto callback = kncore::RoutineObservation(budget.Report, architecture, owners, slot.first, operation,
-                                                                       kncore::ReadField(ctx.Session, operation, slot.second),
+                                                                       kncore::ReadField(record, operation, slot.second),
                                                                        kncore::RoutinePresence::Optional);
                             callback.Set(L"filter", knjson::Value(kncore::Hex(filter)));
                             callback.Set(L"major", kncore::OptionalNumber(mj));
@@ -874,7 +917,7 @@ void ScanMinifilters(Ctx &ctx)
                             EmitRow(ctx, budget, callback);
                         }
                     }
-                    if (!terminated)
+                    if (!terminated && !budget.Stopped)
                     {
                         UnknownScope(ctx, budget, L"Minifilter operations", L"No readable IRP_MJ_OPERATION_END within budget");
                     }
@@ -882,6 +925,11 @@ void ScanMinifilters(Ctx &ctx)
                 });
             return budget.Stopped ? kncore::VisitDecision::Failed : kncore::VisitDecision::Continue;
         });
+    budget.Report.Analysis = knjson::Value::MakeObject();
+    budget.Report.Analysis.Set(L"collectionMilliseconds", knjson::Value(std::to_wstring(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count())));
+    budget.Report.Analysis.Set(L"recordReadRequests", knjson::Value(std::to_wstring(meter.Requests)));
+    budget.Report.Analysis.Set(L"recordCacheHits", knjson::Value(std::to_wstring(record.CacheHits)));
     FinishCollection(ctx, budget);
 }
 } // namespace kncmd

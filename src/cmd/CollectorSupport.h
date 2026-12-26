@@ -36,13 +36,18 @@ inline void EmitRow(Ctx &ctx, kncore::WalkBudget &budget, const knjson::Value &r
     }
 }
 
-inline void UnknownScope(Ctx &ctx, kncore::WalkBudget &budget, const std::wstring &scope, const std::wstring &reason)
+inline void UnknownScope(Ctx &ctx, kncore::WalkBudget &budget, const std::wstring &scope, const std::wstring &reason,
+                         const wchar_t *code = nullptr)
 {
     ++budget.Report.Collected.Unknown;
     auto row = knjson::Value::MakeObject();
     row.Set(L"kind", knjson::Value(L"CoverageGap"));
     row.Set(L"scope", knjson::Value(scope));
     row.Set(L"reason", knjson::Value(reason));
+    if (code != nullptr)
+    {
+        row.Set(L"unavailableReason", knjson::Value(code));
+    }
     EmitRow(ctx, budget, row);
     // Console readers see what is missing and why without opening the
     // structured rows; one bounded line per gap, with the tail summarized.
@@ -130,7 +135,7 @@ inline void FinishCollection(Ctx &ctx, kncore::WalkBudget &budget)
     }
     if (!budget.Stopped && (budget.Report.Collected.Unreadable != 0 || budget.Report.Collected.Unknown != 0))
     {
-        budget.Stop(kncore::Status::Partial, L"FieldsOrOwnershipUnavailable");
+        budget.Stop(kncore::Status::Partial, kncore::IncompleteWalkReason(budget.Report).c_str());
     }
     budget.Complete();
     // Staleness is judged by identity, not raw generation counters: concurrent

@@ -1,0 +1,1020 @@
+{
+  "schema": "kndbgx.symbol-profile-set.v1",
+  "support": "Experimental",
+  "build": "28000.3501",
+  "modules": {
+    "nt": {
+      "imageSha256": "9875361a9659ab08828a2e0cda5533b6f266d027be91a462f312abffcd93b7b5",
+      "pdbName": "ntkrnlmp.pdb",
+      "pdbGuid": "c66cb99a-9b4d-22e7-adf0-f4ee888cbb4d",
+      "pdbAge": 1,
+      "timestamp": 665613543,
+      "imageSize": 21336064,
+      "pdbSha256": "76aa38496de3df6f26010e450d4b21a0dca5e78a1cd02824cb567c7423a430b8"
+    },
+    "ci": {
+      "imageSha256": "48907ecbb535a8525d575207c0b77e6b3519567f178f0e07f0b54bb6da74f2f9",
+      "pdbName": "ci.pdb",
+      "pdbGuid": "813e8860-8695-fb5b-4354-ca4e4b7f9fe5",
+      "pdbAge": 1,
+      "timestamp": 1376610603,
+      "imageSize": 1155072,
+      "pdbSha256": "77be1156e4ff2b6b43e287fc817ad4ad0874f2ff9aeed4bbe97294900c469ca6"
+    },
+    "NETIO": {
+      "imageSha256": "f711aca46b7c0adc00e14ee2761828e4f94f32bdd9c1d8aac05398e61a7b06d3",
+      "pdbName": "netio.pdb",
+      "pdbGuid": "a1885a60-3ddf-afda-a5d6-3ff5bb97fbc2",
+      "pdbAge": 1,
+      "timestamp": 4015927797,
+      "imageSize": 757760,
+      "pdbSha256": "74281e47ca51d0a8a895651937c695c740e42b0962cb98d11b6cc2336ab1895c"
+    },
+    "fwpkclnt": {
+      "imageSha256": "499254d021ccf38ab26e396bef3e95094e9945dacbd8f69ef698b5563f3846c7",
+      "pdbName": "fwpkclnt.pdb",
+      "pdbGuid": "00828035-fc12-ef37-59d5-9cd761c9013d",
+      "pdbAge": 1,
+      "timestamp": 2772160560,
+      "imageSize": 565248,
+      "pdbSha256": "9a4c37ddb1e85cbb3ab4190c9b2c3c8c7b8b641481fee3ea93acb8f1fb1aa534"
+    },
+    "win32k": {
+      "imageSha256": "6b50f594bb63315e366430732f3403217f28d54961102db0b59703206ec173ff",
+      "pdbName": "win32k.pdb",
+      "pdbGuid": "09712ca1-ad23-2cb6-d56c-8ab90bffab63",
+      "pdbAge": 1,
+      "timestamp": 3064042410,
+      "imageSize": 819200,
+      "pdbSha256": "12879fd1e3a8b6bd570513474349cf543158a78af69248316d081bd6a7a46980"
+    },
+    "bfe": {
+      "imageSha256": "665342452aa2864abbb031c390257a807bb78eafdee987d26fc8ff8fc462ff98",
+      "machine": 34404,
+      "timestamp": 3801474073,
+      "pdbName": "bfe.pdb",
+      "pdbGuid": "bccfa355-ac36-2116-c42f-9be59f4a6055",
+      "pdbAge": 1,
+      "symbolKey": "BCCFA355AC362116C42F9BE59F4A60551",
+      "pdbSha256": "0728b397ec6ed86a4b51d2b2e75b0410b6738438a4874f6535dd365052637b71",
+      "imageSize": 1073152,
+      "windows": [
+        {
+          "rva": "0x30409",
+          "bytes": "488b1de81d0c00"
+        },
+        {
+          "rva": "0x30418",
+          "bytes": "4869f898010000"
+        },
+        {
+          "rva": "0x30485",
+          "bytes": "498d8f20010000"
+        },
+        {
+          "rva": "0x304a0",
+          "bytes": "488d58d8"
+        },
+        {
+          "rva": "0x304b3",
+          "bytes": "f647e008"
+        },
+        {
+          "rva": "0x1cc6f",
+          "bytes": "488b3582550d00"
+        },
+        {
+          "rva": "0x1cc7e",
+          "bytes": "4869d898010000"
+        },
+        {
+          "rva": "0x1ccc1",
+          "bytes": "498d8ff0000000"
+        },
+        {
+          "rva": "0x1cce9",
+          "bytes": "488d5ef0"
+        },
+        {
+          "rva": "0x1cd20",
+          "bytes": "488d8e80000000"
+        },
+        {
+          "rva": "0x33df0",
+          "bytes": "488b01c3"
+        },
+        {
+          "rva": "0x34330",
+          "bytes": "488bc1c3"
+        },
+        {
+          "rva": "0x30170",
+          "bytes": "488b01488b80b0000000c3"
+        }
+      ],
+      "symbols": {
+        "BfeObjectFindById": 197616,
+        "BfeObjectFindByKey": 117840,
+        "BfeObjectGetPublicStateDefault": 212464,
+        "BfeObjectGetKeyFromPublicStateDefault": 213808,
+        "BfeFilterGetId": 196976,
+        "gBfeObjMgr": 991736
+      },
+      "source": "Microsoft symbol server, exact target timestamp and size, verified image CodeView and code bytes"
+    },
+    "win32kbase": {
+      "imageSha256": "a36f723d29d24ba142e11b48c543e9524607c83aa90e101d3439041b4103ddc1",
+      "pdbName": "win32kbase.pdb",
+      "pdbGuid": "2de45b83-ee8e-9434-2684-ed84bbbec1b2",
+      "pdbAge": 1,
+      "timestamp": 2682733109,
+      "imageSize": 3391488,
+      "pdbSha256": "884b7a8b0cecba7442f5a411ce98df2ddf95e54ffe74302ae9011e2fd5c5c67f"
+    }
+  },
+  "families": {
+    "process": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "ExAllocateCallBack",
+          "rva": "0xb38918",
+          "offset": "0x10",
+          "size": 5,
+          "sha256": "a78e906b63c5997196b3a549caacc1d670be9f3eac167c4c70faa4226388f5c1"
+        },
+        {
+          "symbol": "ExAllocateCallBack",
+          "rva": "0xb38918",
+          "offset": "0x28",
+          "size": 15,
+          "sha256": "87a4d724733154b24bd1ee42d74e3b097091bc27046873041ac6964f243df0c5"
+        },
+        {
+          "symbol": "PspSetCreateProcessNotifyRoutine",
+          "rva": "0xb32c54",
+          "offset": "0x34",
+          "size": 28,
+          "sha256": "7ef447954dfcfec2863ff1aad3ff2c008a5062ac5338239b87199e9410cc57ef"
+        }
+      ]
+    },
+    "thread": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "ExAllocateCallBack",
+          "rva": "0xb38918",
+          "offset": "0x10",
+          "size": 5,
+          "sha256": "a78e906b63c5997196b3a549caacc1d670be9f3eac167c4c70faa4226388f5c1"
+        },
+        {
+          "symbol": "ExAllocateCallBack",
+          "rva": "0xb38918",
+          "offset": "0x28",
+          "size": 15,
+          "sha256": "87a4d724733154b24bd1ee42d74e3b097091bc27046873041ac6964f243df0c5"
+        },
+        {
+          "symbol": "PspSetCreateThreadNotifyRoutine",
+          "rva": "0x8146f8",
+          "offset": "0x22",
+          "size": 22,
+          "sha256": "babacd9de1dc4781cc83ba93682dc2ef53056528125b124777c2b6ad313abca2"
+        }
+      ]
+    },
+    "image": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "ExAllocateCallBack",
+          "rva": "0xb38918",
+          "offset": "0x10",
+          "size": 5,
+          "sha256": "a78e906b63c5997196b3a549caacc1d670be9f3eac167c4c70faa4226388f5c1"
+        },
+        {
+          "symbol": "ExAllocateCallBack",
+          "rva": "0xb38918",
+          "offset": "0x28",
+          "size": 15,
+          "sha256": "87a4d724733154b24bd1ee42d74e3b097091bc27046873041ac6964f243df0c5"
+        },
+        {
+          "symbol": "PsSetLoadImageNotifyRoutineEx",
+          "rva": "0xb387f0",
+          "offset": "0x28",
+          "size": 24,
+          "sha256": "9b204bc6ed22a4edae3e7e6e1318d446c6522aa21b72aeb409e7b7822b03612a"
+        }
+      ]
+    },
+    "object": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "ObRegisterCallbacks",
+          "rva": "0x98a7e0",
+          "offset": "0x14d",
+          "size": 72,
+          "sha256": "60d5b40d60f207e2029e543880ce7129890fe3cc9c6fc8c185263d2a45165c71"
+        },
+        {
+          "symbol": "ObRegisterCallbacks",
+          "rva": "0x98a7e0",
+          "offset": "0x1fc",
+          "size": 14,
+          "sha256": "c4146c30ce166769756aa1a6a8c66e4afba3c5816fc49691d5059d8bb51da3b8"
+        }
+      ]
+    },
+    "registry": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "CmpRegisterCallbackInternal",
+          "rva": "0x9fb52c",
+          "offset": "0x30",
+          "size": 16,
+          "sha256": "b02746cdb4b8ea0fd6f301a7410323c31cad6904ebfd41f20a51383a4c5ab659"
+        },
+        {
+          "symbol": "CmpRegisterCallbackInternal",
+          "rva": "0x9fb52c",
+          "offset": "0x5e",
+          "size": 63,
+          "sha256": "5e4689d42dbb3036ca0e6da4e164b30be419770a64aa3351295b43e2ce07682e"
+        },
+        {
+          "symbol": "CmpInsertCallbackInListByAltitude",
+          "rva": "0x9fb650",
+          "offset": "0x16",
+          "size": 35,
+          "sha256": "e93f96083dbb92d907680ae58afe3ecca483010b22bfeb22e2123cfe75e4d59e"
+        },
+        {
+          "symbol": "CmpInsertCallbackInListByAltitude",
+          "rva": "0x9fb650",
+          "offset": "0x67",
+          "size": 23,
+          "sha256": "3fd4896bee8ae9f4b7e589c70540b6617fc27c097a8c878e16b4d063188f420a"
+        },
+        {
+          "symbol": "CmpEnumerateCallback",
+          "rva": "0x9fb710",
+          "offset": "0x48",
+          "size": 28,
+          "sha256": "471b5143830806f2ad4d4c3140c45c679246483347454fdace7f83e7ecdfe822"
+        }
+      ]
+    },
+    "dispatch": {
+      "module": "win32k",
+      "windows": [
+        {
+          "symbol": "W32GetSessionStateForSession",
+          "rva": "0x5e50",
+          "offset": "0x0",
+          "size": 34,
+          "sha256": "8d435f6a5844787d5c7aaa43f91af852c1fcc8f488c41c0a36705f5feb2aa399"
+        },
+        {
+          "symbol": "W32GetSessionState",
+          "rva": "0x3330",
+          "offset": "0x2a",
+          "size": 19,
+          "sha256": "be74915b3fa50b74d204cf712e5d5bdc75b38947055beb34fe7af96d7266aa68"
+        },
+        {
+          "symbol": "W32GetSessionState",
+          "rva": "0x3330",
+          "offset": "0x44",
+          "size": 13,
+          "sha256": "bfd97cf1a653de299bb59d251d215a9a734b46403f2592dd92fa7219134c7306"
+        },
+        {
+          "symbol": "W32GetMaxSessionCount",
+          "rva": "0x153b0",
+          "offset": "0x27",
+          "size": 6,
+          "sha256": "b8002edc445c9a166bf944ab039c0b4a85169af644f4e237dcc48e8da179fe1b"
+        },
+        {
+          "symbol": "W32GetMaxSessionCount",
+          "rva": "0x153b0",
+          "offset": "0x4e",
+          "size": 9,
+          "sha256": "cf781f8a2397396b6f3e48d0868bf797eec260c23f4e9b844fe0919fa2de988c"
+        },
+        {
+          "symbol": "W32SessionInitialize",
+          "rva": "0x57b8",
+          "offset": "0x4d8",
+          "size": 12,
+          "sha256": "ed78a8605dadf6183db2200ae76143279663ff1e76fd9c4080bca782cf2ba700"
+        },
+        {
+          "symbol": "SysEntryGetW32pServiceTableFilter",
+          "rva": "0x1adb0",
+          "offset": "0x0",
+          "size": 8,
+          "sha256": "2bca93b6ebbc521312f3a36db2ab3261c90cfade7935ab84ed85f29017ac1ef3"
+        },
+        {
+          "symbol": "SysEntryGetW32pServiceLimitFilter",
+          "rva": "0x17320",
+          "offset": "0x0",
+          "size": 7,
+          "sha256": "d8fcd5317ced88673e17e07a8249c356b647a3a9af419f60441db2d241e66f8e"
+        }
+      ],
+      "symbols": {
+        "gSessionGlobalSlots": "0x87c60",
+        "gLowSessionGlobalSlots": "0x87c98",
+        "gAvailableSlots": "0x87ca0",
+        "W32pServiceTableFilter": "0xa1330",
+        "W32pServiceLimitFilter": "0xa3074",
+        "W32pArgumentTableFilter": "0xa3078"
+      }
+    },
+    "services": {
+      "module": "win32k",
+      "windows": [
+        {
+          "symbol": "SysEntryGetW32pServiceTable",
+          "rva": "0x1ada0",
+          "offset": "0x0",
+          "size": 8,
+          "sha256": "d6819fbd97ab87924d10fc9198a01d37e9d4be70f615ee4f8769dec53b53b81a"
+        },
+        {
+          "symbol": "SysEntryGetW32pServiceLimit",
+          "rva": "0x1ad90",
+          "offset": "0x0",
+          "size": 7,
+          "sha256": "470b52a77ac3cd7e646952b530ad83a43cd88aedaf5fea09afa489d6bf239a1f"
+        }
+      ],
+      "symbols": {
+        "W32pServiceTable": "0x9f000",
+        "W32pServiceLimit": "0xa0d44",
+        "W32pArgumentTable": "0xa0d48"
+      }
+    },
+    "ciHash": {
+      "module": "ci",
+      "windows": [
+        {
+          "symbol": "I_PEUpdateHashCache",
+          "rva": "0x982ec",
+          "offset": "0xfe",
+          "size": 21,
+          "sha256": "0b5bc63290596206ce0e2a791d29552c3bdd376953203f3f690c62c139fc55e6"
+        },
+        {
+          "symbol": "I_PEUpdateHashCache",
+          "rva": "0x982ec",
+          "offset": "0x11f",
+          "size": 22,
+          "sha256": "3c89a8af578201e589ebc2ccbe8806ee6ba6fea994ed51f518ea9a2837b0df78"
+        },
+        {
+          "symbol": "I_PEUpdateHashCache",
+          "rva": "0x982ec",
+          "offset": "0x142",
+          "size": 19,
+          "sha256": "0ba9bace89fee282db667386d6035db83c55eeff56e1d051b3e879d213a5032d"
+        },
+        {
+          "symbol": "I_PEUpdateHashCache",
+          "rva": "0x982ec",
+          "offset": "0x169",
+          "size": 67,
+          "sha256": "5884b367b6d6b94322ed26fba7400386484d11143957ded0422cfdfedcc38286"
+        },
+        {
+          "symbol": "I_PEUpdateHashCache",
+          "rva": "0x982ec",
+          "offset": "0x1b8",
+          "size": 22,
+          "sha256": "e771937d5f4d4f555f11b2c5f2a7d064b5079959adec4949780e36d666078b64"
+        }
+      ],
+      "symbols": {
+        "g_KernelHashBucketList": "0xed090"
+      }
+    },
+    "filtered": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "KeAddSystemServiceTable",
+          "rva": "0xb77d90",
+          "offset": "0x2e",
+          "size": 28,
+          "sha256": "cbfe639bb922817e234612df8ed8a893b9cc1a7472d1eece1ccf5f14e709cd41"
+        },
+        {
+          "symbol": "KiSystemServiceRepeat",
+          "rva": "0x753be8",
+          "offset": "0xe",
+          "size": 28,
+          "sha256": "a8cd2f7cc9aa3feb433c5051f365e42b63adb6377001815170a79b8c0416d391"
+        },
+        {
+          "symbol": "KiSystemServiceRepeat",
+          "rva": "0x753be8",
+          "offset": "0x35",
+          "size": 18,
+          "sha256": "26418ab18c019484d52c19b2e62d29bd297688ef5d91a1969751517b5766ce42"
+        }
+      ],
+      "symbols": {
+        "KeServiceDescriptorTableFilter": "0xfc24c0"
+      }
+    },
+    "alpc": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "AlpcpInitializePort",
+          "rva": "0x9278e0",
+          "offset": "0x2c",
+          "size": 3,
+          "sha256": "d4ed4cfc264b5da25bc0a40c02f9818c48ff0ac8fd85318f45a886a82fe74e31"
+        },
+        {
+          "symbol": "AlpcpInitializePort",
+          "rva": "0x9278e0",
+          "offset": "0xc0",
+          "size": 6,
+          "sha256": "8971deed37805c322c7ad94511e13525be9fd268f1af70c7925224a7a85dcc6f"
+        },
+        {
+          "symbol": "AlpcpInitializePort",
+          "rva": "0x9278e0",
+          "offset": "0xd1",
+          "size": 10,
+          "sha256": "3a6a4d7776da8855184bcc7ea1d6b8ef8336a5ddbaf46c74322cd2df97ecd227"
+        },
+        {
+          "symbol": "AlpcpInitializePort",
+          "rva": "0x9278e0",
+          "offset": "0x141",
+          "size": 17,
+          "sha256": "de915360e811d658ec5753a5d10b721d35b4653e637e9ac868d9c4a760324b72"
+        },
+        {
+          "symbol": "AlpcpInitializePort",
+          "rva": "0x9278e0",
+          "offset": "0x175",
+          "size": 21,
+          "sha256": "96088be957e2659b80177663462a84e5a6701ea34e0b6beccd458ae4d1bdb0a2"
+        },
+        {
+          "symbol": "AlpcpDestroyPort",
+          "rva": "0x927fa4",
+          "offset": "0x13",
+          "size": 3,
+          "sha256": "d4ed4cfc264b5da25bc0a40c02f9818c48ff0ac8fd85318f45a886a82fe74e31"
+        },
+        {
+          "symbol": "AlpcpDestroyPort",
+          "rva": "0x927fa4",
+          "offset": "0x4a",
+          "size": 25,
+          "sha256": "0ab6f73058e46f57aaf736b53c9884af1801e9f258100effd1aa1d4d1778d702"
+        },
+        {
+          "symbol": "AlpcpCreateClientPort",
+          "rva": "0x925db0",
+          "offset": "0x489",
+          "size": 13,
+          "sha256": "0df1f71dc2d6d56c2d7103015858d1bd2612f0b261eda71ca48fe2d324c219c2"
+        },
+        {
+          "symbol": "AlpcpAcceptConnectPort",
+          "rva": "0x966b0c",
+          "offset": "0x3fa",
+          "size": 15,
+          "sha256": "2c875ebc3c16d9bebba1f46d08571022ee3725301205aa2a4b89eff8714b82f6"
+        },
+        {
+          "symbol": "AlpcpCreateConnectionPort",
+          "rva": "0x98b0e0",
+          "offset": "0xc6",
+          "size": 5,
+          "sha256": "bce257e988d5cf159b57a7b1e2b2a4d627f25434f74ae88d7e83a2d9560a38b9"
+        },
+        {
+          "symbol": "AlpcpCreateConnectionPort",
+          "rva": "0x98b0e0",
+          "offset": "0xf2",
+          "size": 15,
+          "sha256": "49f80bbc451f9ce9b028d2eeae644b9d6e6bba36df2741f8a2658e3138762ccc"
+        },
+        {
+          "symbol": "AlpcpCreatePort",
+          "rva": "0x9669b4",
+          "offset": "0x1e",
+          "size": 7,
+          "sha256": "fec697a532dc0af17f941e44c3ba30269aeab1ceb3baaad66ec9eca46c6b311c"
+        }
+      ],
+      "symbols": {
+        "AlpcpPortList": "0xf153f0",
+        "AlpcPortObjectType": "0xfc1d20"
+      }
+    },
+    "types": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "ObGetObjectType",
+          "rva": "0xa526f0",
+          "offset": "0x0",
+          "size": 32,
+          "sha256": "cad0d3231e6a8527c353903db41863dbc38ca7cc5145d5ba064a36f73f250958"
+        }
+      ],
+      "symbols": {
+        "ObTypeIndexTable": "0xfc2900",
+        "ObHeaderCookie": "0xfc1f54"
+      }
+    },
+    "names": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "ObQueryNameInfo",
+          "rva": "0xa53100",
+          "offset": "0x0",
+          "size": 12,
+          "sha256": "a54140f4da4ba18b2bc3a22b3f54e5234ec6da37c0ebe2c8e5ea7d332c2dc508"
+        },
+        {
+          "symbol": "ObQueryNameInfo",
+          "rva": "0xa53100",
+          "offset": "0xd",
+          "size": 22,
+          "sha256": "dfe405138ea1c3786c6ef0e3dd64606d95dab4410b2ecded93cea64e66b6d5d7"
+        }
+      ],
+      "symbols": {
+        "ObpInfoMaskToOffset": "0xf15260"
+      }
+    },
+    "shadow": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "KeAddSystemServiceTable",
+          "rva": "0xb77d90",
+          "offset": "0xd0",
+          "size": 21,
+          "sha256": "54a80a531ab66ad15f9c96db4a3786755074d1b67135e06cc450ca4dc5858272"
+        },
+        {
+          "symbol": "KeAddSystemServiceTable",
+          "rva": "0xb77d90",
+          "offset": "0xf6",
+          "size": 28,
+          "sha256": "85a6756927cf28c96cddc7df5acb849dc8b2ccec912a25202e75d2b5e4b22d4d"
+        },
+        {
+          "symbol": "KeAddSystemServiceTable",
+          "rva": "0xb77d90",
+          "offset": "0x118",
+          "size": 29,
+          "sha256": "5fff1a28d90f962130001231d39e0f7d3b70c8b9e15b60f99e54cbc46958f300"
+        }
+      ],
+      "symbols": {
+        "KeServiceDescriptorTableShadow": "0xfc2380"
+      }
+    },
+    "silo": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "PsGetServerSiloGlobals",
+          "rva": "0x2a0ab0",
+          "offset": "0x0",
+          "size": 12,
+          "sha256": "40ff5af7fdd2d660a850f45f32e231d5b9ac99e9b7b28c68bd2dd1a997197d0c"
+        },
+        {
+          "symbol": "PsGetServerSiloGlobals",
+          "rva": "0x2a0ab0",
+          "offset": "0xe",
+          "size": 8,
+          "sha256": "b4001b3434487be300ea35217bc465addf790d10e2f4094734911fb71451f376"
+        },
+        {
+          "symbol": "EtwpFreeLoggerContext",
+          "rva": "0x9f1f64",
+          "offset": "0x286",
+          "size": 20,
+          "sha256": "e00b18462cdedbf02a5c5fdd6681c474b7949ba5ff96af7e454dd1ae0997cde0"
+        },
+        {
+          "symbol": "EtwpGetLoggerTimeStamp",
+          "rva": "0x2aa9f0",
+          "offset": "0x10",
+          "size": 13,
+          "sha256": "99094a9e145ab7344fda962b6d632f479ed69498d8f389ad3c20f8dba559d757"
+        },
+        {
+          "symbol": "EtwpGetLoggerTimeStamp",
+          "rva": "0x2aa9f0",
+          "offset": "0xd5",
+          "size": 26,
+          "sha256": "e8fe965ada1e012594d346f96fb5d3fcbe399ea9f06ba1592fee8c5e7b004dc6"
+        }
+      ],
+      "symbols": {
+        "PspHostSiloGlobals": "0xfca940"
+      }
+    },
+    "nmi": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "KeRegisterNmiCallback",
+          "rva": "0x6086b0",
+          "offset": "0xf",
+          "size": 28,
+          "sha256": "a6f26295c3fbdb0dd8f949be6b9c27fc1e802c5c5672d5cc7e1f6867e5ba19df"
+        },
+        {
+          "symbol": "KeRegisterNmiCallback",
+          "rva": "0x6086b0",
+          "offset": "0x37",
+          "size": 43,
+          "sha256": "4ae556f61b5bc205e7ac86d94cdf298874e943ad14f3227cdd0f45e4cf307f16"
+        },
+        {
+          "symbol": "KiProcessNMI",
+          "rva": "0x60e920",
+          "offset": "0x81",
+          "size": 26,
+          "sha256": "71fab819e4a6c9e4d290a4d993d7a6d6c441fb6257dade8e274e32317982ee03"
+        },
+        {
+          "symbol": "KiProcessNMI",
+          "rva": "0x60e920",
+          "offset": "0xa0",
+          "size": 11,
+          "sha256": "7a27c1f26cc5d592cb90516b2d23eae79bd24d67cee733889f5d753cb68fd094"
+        }
+      ],
+      "symbols": {
+        "KiNmiCallbackListHead": "0xf4c250"
+      }
+    },
+    "unloaded": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "MiRememberUnloadedDriver",
+          "rva": "0xa78904",
+          "offset": "0x1f",
+          "size": 39,
+          "sha256": "35bd723309c418f7835553162b90ef875a8f62d65dd965f971c932b387c93ab9"
+        },
+        {
+          "symbol": "MiRememberUnloadedDriver",
+          "rva": "0xa78904",
+          "offset": "0x6f",
+          "size": 4,
+          "sha256": "752baff5249bc7fc25929a477557acd46d9525d6defa540afce4908138ec6652"
+        },
+        {
+          "symbol": "MiRememberUnloadedDriver",
+          "rva": "0xa78904",
+          "offset": "0x99",
+          "size": 45,
+          "sha256": "668bce5684fc9e7c02f629806ead9a0404a76762c16bed13bb1464415d7a2133"
+        },
+        {
+          "symbol": "MiRememberUnloadedDriver",
+          "rva": "0xa78904",
+          "offset": "0xd1",
+          "size": 31,
+          "sha256": "4bd947bd436ab31c6a4dadf4dfd08b283a86b0a0f4da003e082e22aa303e2020"
+        }
+      ],
+      "symbols": {
+        "MmUnloadedDrivers": "0xef9fc8",
+        "MmLastUnloadedDriver": "0xef9fc0"
+      }
+    },
+    "piddb": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "RtlInsertElementGenericTableFullAvl",
+          "rva": "0x42d0c0",
+          "offset": "0xb3",
+          "size": 15,
+          "sha256": "7fde3a5d928f3042604b40bd5633e45f8bd0d2413b3ff5e83757e5ecebdfe71a"
+        },
+        {
+          "symbol": "PiCompareDDBCacheEntries",
+          "rva": "0x986820",
+          "offset": "0xf",
+          "size": 42,
+          "sha256": "a04f881221b064235d2b233093cb4abb131849a6e691fb30cae079fa541dcc6b"
+        },
+        {
+          "symbol": "PiCompareDDBCacheEntries",
+          "rva": "0x986820",
+          "offset": "0x46",
+          "size": 8,
+          "sha256": "531357ba2982f5e492013a385b9e38577145f3beb7b7e50c05d0f08efb149284"
+        },
+        {
+          "symbol": "PiUpdateDriverDBCache",
+          "rva": "0xb1ea64",
+          "offset": "0x10b",
+          "size": 23,
+          "sha256": "127dc2bdfed743fb0743526b5f0289a10a90fbef53d18b2d5da5b8592fb55d41"
+        },
+        {
+          "symbol": "PiUpdateDriverDBCache",
+          "rva": "0xb1ea64",
+          "offset": "0x1d0",
+          "size": 16,
+          "sha256": "f26174f56ab762b5aa8a96ffca4cd990ba103e8e72797cb66cd7355d4201928f"
+        },
+        {
+          "symbol": "PiLookupInDDBCache",
+          "rva": "0x91d048",
+          "offset": "0x12a",
+          "size": 8,
+          "sha256": "8c814b8b36f60303fc12599501efa6c3b8edb16d3f2dcd77ddc7a2c2f4a7d11e"
+        }
+      ],
+      "symbols": {
+        "PiDDBCacheTable": "0xfd9490"
+      }
+    },
+    "netio": {
+      "module": "NETIO",
+      "windows": [
+        {
+          "symbol": "FeGetWfpGlobalPtr",
+          "rva": "0x62570",
+          "offset": "0x0",
+          "size": 8,
+          "sha256": "8feb0805e5b82d6bb538490ba7875a1f15912fbf360164be0b3f6ff9572a96f6"
+        },
+        {
+          "symbol": "FeEnumLayer",
+          "rva": "0x10080",
+          "offset": "0x4d",
+          "size": 7,
+          "sha256": "b1b61adc2bead805efad392b6e5ba88b11e79084d9bdad2017089479fe816801"
+        },
+        {
+          "symbol": "FeGetRefCalloutEx",
+          "rva": "0x1afc0",
+          "offset": "0x9b",
+          "size": 55,
+          "sha256": "791496b217653e4aa11c739266e6e513556794521ec1ea02ae79580280970786"
+        },
+        {
+          "symbol": "FeRegisterCalloutEntry",
+          "rva": "0x1d4cc",
+          "offset": "0x95",
+          "size": 23,
+          "sha256": "bd2ce1210a01ced7700451624237ea3288b76dd1368c966d2dc2085f3ccf072c"
+        },
+        {
+          "symbol": "FeRegisterCalloutEntry",
+          "rva": "0x1d4cc",
+          "offset": "0xb4",
+          "size": 61,
+          "sha256": "b1b305874e605b1306106f0fc18270458b0a229efaf4fdee841650e5ae3464da"
+        },
+        {
+          "symbol": "FeRegisterCalloutEntry",
+          "rva": "0x1d4cc",
+          "offset": "0x197",
+          "size": 4,
+          "sha256": "c576c2dee9fd9b34c80b1938dbbc381da54f3ed55a2f4dab637bb7733394e027"
+        },
+        {
+          "symbol": "FeRegisterCalloutEntry",
+          "rva": "0x1d4cc",
+          "offset": "0x1e9",
+          "size": 4,
+          "sha256": "2bfe01f231145b9ae2f42bdc076096cba734a99b654ff4047d97fd1881f517a9"
+        },
+        {
+          "symbol": "FeAddCalloutEntry",
+          "rva": "0x1d400",
+          "offset": "0x60",
+          "size": 5,
+          "sha256": "d1c14fd2b5da3af7234df1907d98f1f6dd19ede686c5c4897c2a5a955e46cfdd"
+        },
+        {
+          "symbol": "AddFilterToFilterHashtable",
+          "rva": "0xecb0",
+          "offset": "0x89",
+          "size": 48,
+          "sha256": "eb125275806dda7a0d69f06083576967faa74a88cb9d7d3bb11ec6846129d60f"
+        },
+        {
+          "symbol": "KfdFindFilterById",
+          "rva": "0x1b2b0",
+          "offset": "0x42",
+          "size": 12,
+          "sha256": "806d307c87c3b65fa9c87e6ceba23f9f140754cd43da22b61db2d17590140a72"
+        },
+        {
+          "symbol": "AddFilterToIndex",
+          "rva": "0x4ae3c",
+          "offset": "0x67",
+          "size": 5,
+          "sha256": "ab3a35eecbd9abbf1dbe5b41bf2aa9bcd551c6611b44a72192b88144c4c77957"
+        }
+      ]
+    },
+    "fwpkclnt": {
+      "module": "fwpkclnt",
+      "windows": [
+        {
+          "symbol": "FwppCalloutFindById",
+          "rva": "0x662d8",
+          "offset": "0x0",
+          "size": 26,
+          "sha256": "09a88e2882c4d5ef67e81f750cd81aec9cb39f9f8b9241b4f970650a1b902128"
+        },
+        {
+          "symbol": "FwppCalloutAlloc",
+          "rva": "0x66300",
+          "offset": "0x3b",
+          "size": 11,
+          "sha256": "7486be1bc6fb6dc6ac3a3aacf93c04aa0265a6b0973dec5869a8d480ab74e104"
+        },
+        {
+          "symbol": "FwppCalloutRegister",
+          "rva": "0x66068",
+          "offset": "0xe7",
+          "size": 7,
+          "sha256": "cc549bd917c678e6045b75df7eeb61c26682b21640d44f334e5e55c3fd679eca"
+        }
+      ]
+    },
+    "kernelHash": {
+      "module": "nt",
+      "windows": [
+        {
+          "symbol": "RtlLookupEntryHashTable",
+          "rva": "0x43abc0",
+          "offset": "0x50",
+          "size": 23,
+          "sha256": "a705ab94f71efd5d5079a66e2a99be4a9fa71e5b0212cdd809fe230e5f5d7b56"
+        },
+        {
+          "symbol": "RtlLookupEntryHashTable",
+          "rva": "0x43abc0",
+          "offset": "0xb0",
+          "size": 35,
+          "sha256": "fae9d734e805f614adaf532b93f830c205e366bc09f9c7061a300c1ea7ec6642"
+        }
+      ]
+    }
+  },
+  "symbols": {
+    "PspCreateProcessNotifyRoutine": "0xf0ad20",
+    "PspCreateThreadNotifyRoutine": "0xf0af20",
+    "PspLoadImageNotifyRoutine": "0xf0ab20",
+    "CallbackListHead": "0xefc610",
+    "CmpCallBackCount": "0xeeff4c",
+    "KiServiceTable": "0xe26e0",
+    "KiServiceLimit": "0xe2e88",
+    "KiArgumentTable": "0xe2e8c",
+    "PiDDBCacheTable": "0xfd9490",
+    "HalDispatchTable": "0xe00630",
+    "gWfpGlobal": "0x96ab8",
+    "gFwppCallouts": "0x48860",
+    "W32pArgumentTable": "0xa0d48"
+  },
+  "alpcOwnerRelease": {
+    "symbol": "AlpcpClosePort",
+    "rva": "0x927b30",
+    "offset": "0xcd",
+    "bytes": "488b4f18b800000000f6c101480f44c14885c0740fba416c7063e844039dff48834f1801838fa001000040",
+    "meaning": "A closed and disconnected port may retain an owner address with bit zero set after the reference is released. The address must not be dereferenced as a live process."
+  },
+  "win32kPolicy": {
+    "bitmapTable": "0x11938",
+    "filterTable": "0xa1330",
+    "serviceCount": 1497,
+    "functions": [
+      {
+        "module": "win32kbase",
+        "symbol": "IsWin32KSyscallFiltered",
+        "rva": 1054096,
+        "size": 108,
+        "hash": "7febfadc8d4398bb5b9dce6d36801c2ea5cc8058ae22bf670dc44bfbcec710f8",
+        "calls": [
+          [
+            20,
+            "nt",
+            4793440,
+            "PsGetWin32KFilterSet"
+          ],
+          [
+            42,
+            "win32k",
+            21840,
+            "W32GetUserSessionState"
+          ]
+        ]
+      },
+      {
+        "module": "win32kbase",
+        "symbol": "NtUserWin32kSysCallFilterStub",
+        "rva": 1487376,
+        "size": 458,
+        "hash": "3b507bff80ae911b964ffee2e27126befc32da8eb51977d9d2700ca5c5b1e96d",
+        "calls": [
+          [
+            56,
+            "nt",
+            4793440,
+            "PsGetWin32KFilterSet"
+          ],
+          [
+            130,
+            "nt",
+            4571136,
+            "PsGetCurrentProcess"
+          ],
+          [
+            145,
+            "nt",
+            4785616,
+            "PsGetProcessImageFileName"
+          ],
+          [
+            180,
+            "nt",
+            3632080,
+            "DbgPrintEx"
+          ],
+          [
+            192,
+            "nt",
+            5055360,
+            "PsIsWin32KFilterAuditEnabled"
+          ],
+          [
+            212,
+            "win32k",
+            21840,
+            "W32GetUserSessionState"
+          ]
+        ]
+      },
+      {
+        "module": "win32k",
+        "symbol": "W32GetUserSessionState",
+        "rva": 21840,
+        "size": 147,
+        "hash": "b2b52c57e993c0ce1f638828b47b99b410e67bb602f4ddfa7165500eefd2a524",
+        "calls": [
+          [
+            14,
+            "nt",
+            4571136,
+            "PsGetCurrentProcess"
+          ],
+          [
+            29,
+            "nt",
+            3857776,
+            "PsGetProcessSessionIdEx"
+          ],
+          [
+            105,
+            "nt",
+            4571136,
+            "PsGetCurrentProcess"
+          ],
+          [
+            142,
+            "nt",
+            5625680,
+            "KeBugCheckEx"
+          ]
+        ]
+      }
+    ]
+  }
+}

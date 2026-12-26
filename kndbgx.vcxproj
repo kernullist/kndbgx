@@ -149,6 +149,7 @@
     <ClInclude Include="src\ext\ExtDefs.h" />
     <ClInclude Include="src\engine\EngineCore.h" />
     <ClInclude Include="src\engine\PageWalk.h" />
+    <ClInclude Include="src\engine\BfeTranslation.h" />
     <ClInclude Include="src\engine\LayoutResolver.h" />
     <ClInclude Include="src\engine\ModuleList.h" />
     <ClInclude Include="src\engine\CpuContext.h" />

@@ -39,7 +39,8 @@ kncore::ProcessLayout ResolveProcessLayout(knengine::LayoutResolver &layout)
     return fields;
 }
 
-bool CollectProcesses(knengine::DbgSession &session, knengine::LayoutResolver &layout, std::vector<ProcRow> *rows, CmdText &out)
+bool CollectProcesses(knengine::DbgSession &session, knengine::LayoutResolver &layout, std::vector<ProcRow> *rows, CmdText &out,
+                      std::optional<std::chrono::steady_clock::time_point> deadline)
 {
     kncore::TargetArchitecture architecture;
     const auto head = layout.Address(L"nt", L"PsActiveProcessHead");
@@ -60,6 +61,12 @@ bool CollectProcesses(knengine::DbgSession &session, knengine::LayoutResolver &l
         return session.Cancelled();
     };
     const auto fields = ResolveProcessLayout(layout);
+    if (deadline)
+    {
+        // Nested discovery uses its caller's absolute deadline, including setup.
+        const auto now = std::chrono::steady_clock::now();
+        budget.StartTraversal(now, *deadline - now);
+    }
     kncore::CollectProcessList(session, *head, fields, architecture, budget, *rows);
     if (!(budget.Report.Stamp == session.RefreshStamp()))
     {

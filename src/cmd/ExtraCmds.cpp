@@ -5,6 +5,7 @@
 #include "../core/HistoryRows.h"
 #include "../core/MapperDetect.h"
 #include "../core/DriverRecord.h"
+#include "../core/QueueRead.h"
 #include "../util/SnapshotStore.h"
 
 #include <windows.h>
@@ -220,6 +221,44 @@ void ScanToken(Ctx &ctx)
     FinishCollection(ctx, budget);
 }
 
+static void AppendDebuggerUnloads(Ctx &ctx, kncore::WalkBudget &budget, const kncore::TargetArchitecture &architecture)
+{
+    auto *symbols = ctx.Session.Symbols();
+    ULONG loaded = 0;
+    ULONG unloaded = 0;
+    if (!symbols || !budget.CanRead() || symbols->GetNumberModules(&loaded, &unloaded) != S_OK ||
+        unloaded == 0 || unloaded > 4096 || loaded > ULONG_MAX - unloaded)
+    {
+        return;
+    }
+    budget.Report.Source = L"TargetMemory:UnloadedDrivers+DbgEngUnloadedModules";
+    budget.Report.Limitations.Push(knjson::Value(L"Debugger unload ranges have no verified unload time or kernel ring index."));
+    budget.Report.Collected.Expected = unloaded;
+    for (ULONG i = 0; i < unloaded && CheckCollection(ctx, budget); ++i)
+    {
+        const ULONG index = loaded + i;
+        DEBUG_MODULE_PARAMETERS parameters = {};
+        wchar_t image[1024] = {};
+        ++budget.Report.Collected.Visited;
+        if (symbols->GetModuleParameters(1, nullptr, index, &parameters) != S_OK ||
+            (parameters.Flags & DEBUG_MODULE_UNLOADED) == 0 ||
+            symbols->GetModuleNameStringWide(DEBUG_MODNAME_IMAGE, index, 0, image, _countof(image), nullptr) != S_OK)
+        {
+            ++budget.Report.Collected.Unreadable;
+            continue;
+        }
+        ++budget.Report.Collected.Read;
+        const auto row = kncore::DebuggerUnloadObservation(architecture, image, parameters.Base, parameters.Size);
+        if (row.IsNull())
+        {
+            ++budget.Report.Collected.Unknown;
+            continue;
+        }
+        ++budget.Report.Collected.Decoded;
+        EmitRow(ctx, budget, row);
+    }
+}
+
 void ScanUnloadedDrivers(Ctx &ctx)
 {
     kncore::WalkBudget budget;
@@ -285,7 +324,9 @@ void ScanUnloadedDrivers(Ctx &ctx)
         row.Set(L"kind", knjson::Value(L"UnloadedDriverRoot"));
         row.Set(L"address", kncore::OptionalNumber(symbol, true));
         EmitRow(ctx, budget, row);
-        UnknownScope(ctx, budget, L"UnloadedDrivers", L"Verified array capacity, pointer storage or record fields unavailable");
+        UnknownScope(ctx, budget, L"UnloadedDrivers", L"Verified array capacity, pointer storage or record fields unavailable",
+                     L"UnloadedDriverLayoutUnverified");
+        AppendDebuggerUnloads(ctx, budget, architecture);
     }
     else
     {
@@ -390,11 +431,13 @@ void ScanPiddb(Ctx &ctx)
     }
     if (!verified)
     {
-        UnknownScope(ctx, budget, L"PiDDBPayload", L"No verified PiDDB entry layout for this kernel: " + layout.Diagnostic());
+        UnknownScope(ctx, budget, L"PiDDBPayload", L"No verified PiDDB entry layout for this kernel: " + layout.Diagnostic(),
+                     L"PiDDBLayoutUnverified");
     }
     else
     {
-        budget.Report.LayoutProfile = kncore::PiddbProfileId;
+        const auto identity = layout.Identity(L"nt");
+        budget.Report.LayoutProfile = identity && kncore::build3501::Nt(*identity) ? kncore::build3501::Piddb : kncore::PiddbProfileId;
         kncore::CollectPiddbEntries(ctx.Session, architecture, *table, *compare, budget);
         size_t printed = 0;
         for (const auto &row : budget.Report.Rows.Items())
@@ -427,7 +470,8 @@ void ScanCiHash(Ctx &ctx)
     if (root && kncore::ProfilePointerStorageAllowed(type, layout.PublicOnlySymbol(L"ci", L"g_KernelHashBucketList"), 8) &&
         layout.VerifyProfile(kncore::KernelLayoutFamily::CiHash))
     {
-        budget.Report.LayoutProfile = kncore::CiHashProfileId;
+        const auto identity = layout.Identity(L"ci");
+        budget.Report.LayoutProfile = identity && kncore::build3501::CodeIntegrity(*identity) ? kncore::build3501::Ci : kncore::CiHashProfileId;
         kncore::CollectCiHashEntries(ctx.Session, architecture, *root, budget);
         for (size_t i = 0; i < budget.Report.Rows.Items().size() && i < 256; ++i)
         {
@@ -440,7 +484,8 @@ void ScanCiHash(Ctx &ctx)
         row.Set(L"kind", knjson::Value(L"CiHashRoot"));
         row.Set(L"address", kncore::OptionalNumber(root, true));
         EmitRow(ctx, budget, row);
-        UnknownScope(ctx, budget, L"CiHashBuckets", L"Exact CI image, root storage or record code profile unavailable");
+        UnknownScope(ctx, budget, L"CiHashBuckets", L"Exact CI image, root storage or record code profile unavailable",
+                     L"CiHashLayoutUnverified");
     }
     budget.Report.Limitations.Push(knjson::Value(L"CI cache names, two raw 20-byte hashes and raw cached status are observations. "
         L"Hash algorithm, current signature trust, module residency and history erasure are not established."));
@@ -546,15 +591,28 @@ void ScanMapper(Ctx &ctx)
         {
             ctx.Out.Fail(kncore::Status::Cancelled, L"Mapper collection cancelled");
             ctx.Out.Details.Collected.StopReason = L"Cancelled";
-            break;
+            return;
         }
         CmdText child;
         child.Details.CommandId = name;
         const std::vector<std::wstring> args = {name};
         Ctx nested{ctx.Session, args, child};
         handler(nested);
+        if (kncore::HistoryCollectionTerminated(child.Details.State))
+        {
+            ctx.Out.Details = child.Details;
+            ctx.Out.Details.CommandId = L"!mapper";
+            ctx.Out.AddLine(child.Text());
+            return;
+        }
         CollectMapperHistory(child.Details, &records);
         children.emplace_back(child, name);
+    }
+    if (ctx.Session.Cancelled())
+    {
+        ctx.Out.Fail(kncore::Status::Cancelled, L"Mapper collection cancelled");
+        ctx.Out.Details.Collected.StopReason = L"Cancelled";
+        return;
     }
 
     // The image scan owns the composite result first, so its rows lead the table.
@@ -583,6 +641,7 @@ void ScanPayload(Ctx &ctx)
 
 void ScanDriverList(Ctx &ctx)
 {
+    const auto started = std::chrono::steady_clock::now();
     kncore::TargetArchitecture architecture;
     if (!KernelArchitecture(ctx.Session, &architecture))
     {
@@ -592,7 +651,7 @@ void ScanDriverList(Ctx &ctx)
     knengine::ObjectDirectoryWalker walker(ctx.Session);
     knengine::LayoutResolver layout(ctx.Session);
     unsigned driverType = 0;
-    const bool typeVerified = walker.Initialize() && walker.ResolveTypeIndex(L"Driver", &driverType);
+    const bool typeVerified = walker.Initialize() && walker.ResolveTypeIndex(L"Driver", &driverType, L"IoDriverObjectType");
     const auto nameField = layout.Field(L"nt", L"_DRIVER_OBJECT", L"DriverName");
     if (!walker.Initialize() || (!typeVerified && !nameField))
     {
@@ -604,7 +663,22 @@ void ScanDriverList(Ctx &ctx)
     knjson::Value rows = knjson::Value::MakeArray();
     std::wstring error;
     uint64_t unknown = 0;
-    walker.VisitDirectoryNamed(
+    knengine::SessionStatus session = {};
+    ctx.Session.QueryStatus(&session);
+    kncore::WalkBudget budget;
+    kncore::QueueReadMeter meter(ctx.Session);
+    kncore::QueueReadCache record(meter, budget, architecture, session.Stopped || session.DumpFile);
+    const auto length = layout.Field(L"nt", L"_UNICODE_STRING", L"Length");
+    const auto maximum = layout.Field(L"nt", L"_UNICODE_STRING", L"MaximumLength");
+    const auto buffer = layout.Field(L"nt", L"_UNICODE_STRING", L"Buffer");
+    const auto field = [&](const wchar_t *key)
+    {
+        return layout.Field(L"nt", L"_DRIVER_OBJECT", key);
+    };
+    const std::initializer_list<std::optional<kncore::FieldInfo>> fieldsToRead = {
+        nameField, field(L"DriverStart"), field(L"DriverSize"), field(L"DeviceObject"), field(L"Flags"),
+        field(L"DriverInit"), field(L"DriverUnload"), field(L"DriverStartIo")};
+    walker.VisitDirectoryEntries(
         L"Driver",
         [&](ULONG64 body, const std::wstring &entryName)
         {
@@ -616,13 +690,19 @@ void ScanDriverList(Ctx &ctx)
                     ++unknown;
                     return true;
                 }
+                record.PrepareRecord(body, fieldsToRead);
+            }
+            else
+            {
+                // Only the name may be read until the directory echo is verified.
+                record.PrepareRecord(body, {nameField});
             }
             auto row = knjson::Value::MakeObject();
             row.Set(L"kind", knjson::Value(L"DriverObject"));
             row.Set(L"address", knjson::Value(kncore::Hex(body)));
             std::wstring name;
             const bool readable = nameField && kncore::ValidRange(body, uint64_t(nameField->Offset) + nameField->Size) &&
-                                  ReadUnicodeString(ctx.Session, layout, body + nameField->Offset, &name);
+                                  kncore::ReadUnicodeValue(record, body + nameField->Offset, length, maximum, buffer, architecture, &name);
             // Without a verified type index, a driver object is accepted when
             // its own DriverName echoes the directory entry name.
             const bool echoVerified = !typeVerified && readable && !entryName.empty() &&
@@ -633,10 +713,11 @@ void ScanDriverList(Ctx &ctx)
             unknown += accepted ? 0 : 1;
             if (typeVerified || echoVerified)
             {
-                const auto fields = kncore::ReadDriverRecordFields(ctx.Session, architecture, body, [&](const wchar_t *field)
+                if (echoVerified)
                 {
-                    return layout.Field(L"nt", L"_DRIVER_OBJECT", field);
-                });
+                    record.PrepareRecord(body, fieldsToRead);
+                }
+                const auto fields = kncore::ReadDriverRecordFields(record, architecture, body, field);
                 for (const auto &[key, value] : fields.Fields.Fields())
                 {
                     row.Set(key, value);
@@ -646,20 +727,30 @@ void ScanDriverList(Ctx &ctx)
             rows.Push(row);
             if (rows.Items().size() <= 256)
             {
-                ctx.Out.AddLine(L"[driver] " + (accepted ? name : entryName + L" (unverified)") + L" object=" + kncore::Hex(body));
+                const auto label = accepted ? name : entryName.empty() ? L"<unreadable>" : entryName + L" (unverified)";
+                ctx.Out.AddLine(L"[driver] " + label + L" object=" + kncore::Hex(body));
             }
-            return !ctx.Session.Cancelled();
+            return budget.CanRead();
         },
-        &error);
+        &error, budget, !typeVerified);
     const auto command = ctx.Out.Details.CommandId;
     ctx.Out.Details = walker.Report();
     ctx.Out.Details.CommandId = command;
+    if (!ctx.Out.Details.Analysis.IsObject())
+    {
+        ctx.Out.Details.Analysis = knjson::Value::MakeObject();
+    }
+    ctx.Out.Details.Analysis.Set(L"collectionMilliseconds", knjson::Value(std::to_wstring(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count())));
+    ctx.Out.Details.Analysis.Set(L"recordReadRequests", knjson::Value(std::to_wstring(meter.Requests)));
+    ctx.Out.Details.Analysis.Set(L"recordCacheHits", knjson::Value(std::to_wstring(record.CacheHits)));
     ctx.Out.Details.Rows = rows;
     ctx.Out.Details.Collected.Unknown += unknown;
-    if (unknown != 0)
+    if (unknown != 0 && ctx.Out.Details.State == kncore::Status::Success)
     {
         ctx.Out.Details.State = kncore::Status::Partial;
         ctx.Out.Details.Collected.Complete = false;
+        ctx.Out.Details.Collected.StopReason = L"DriverFieldsOrTypeUnavailable";
     }
 }
 
@@ -746,7 +837,6 @@ void SnapshotCmd(Ctx &ctx)
         {L"control-registers", L"!cr", ScanControlRegisters},
         {L"hal", L"!hal", ScanHal},
         {L"unloaded-drivers", L"!unloaded", ScanUnloadedDrivers}};
-    bool complete = true;
     for (const auto &[name, command, handler] : collectors)
     {
         if (ctx.Session.Cancelled())
@@ -759,14 +849,14 @@ void SnapshotCmd(Ctx &ctx)
         const std::vector<std::wstring> args = {command};
         Ctx nested{ctx.Session, args, child};
         ExecuteCollector(handler, nested);
-        complete = complete && child.Details.State == kncore::Status::Success && child.Details.Collected.Complete;
         snapshot.Collections.emplace(name, child.Details.ToJson());
     }
     knengine::LayoutResolver layout(ctx.Session);
     std::vector<knengine::KernelModuleInfo> modules;
     kncore::Result moduleResult;
-    moduleResult.CommandId = L"lm";
     knengine::EnumerateKernelModules(ctx.Session, &modules, &moduleResult);
+    uint64_t missingIdentities = 0;
+    uint64_t skippedIdentities = 0;
     const auto identityDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     for (const auto &module : modules)
     {
@@ -781,9 +871,12 @@ void SnapshotCmd(Ctx &ctx)
         row.Set(L"base", knjson::Value(kncore::Hex(module.Base)));
         row.Set(L"size", knjson::Value(std::to_wstring(module.Size)));
         row.Set(L"path", knjson::Value(module.ImageName));
-        const auto identity = std::chrono::steady_clock::now() < identityDeadline
-                                  ? layout.LoadedIdentity(module.ModuleName.c_str())
-                                  : std::nullopt;
+        const bool withinBudget = std::chrono::steady_clock::now() < identityDeadline;
+        auto identity = withinBudget ? layout.LoadedIdentity(module.ModuleName.c_str()) : std::nullopt;
+        if (identity && (identity->Base != module.Base || identity->ImageSize != module.Size || identity->Timestamp != module.Timestamp))
+        {
+            identity.reset();
+        }
         row.Set(L"moduleIdentity", identity
                                        ? knjson::Value(identity->PdbGuid + L":" + std::to_wstring(identity->PdbAge) + L":" +
                                                        std::to_wstring(identity->Machine) + L":" + std::to_wstring(identity->Timestamp) +
@@ -792,20 +885,30 @@ void SnapshotCmd(Ctx &ctx)
         moduleResult.Rows.Push(row);
         if (!identity)
         {
-            ++moduleResult.Collected.Unknown;
-            moduleResult.State = kncore::Status::Partial;
-            moduleResult.Collected.Complete = false;
+            if (withinBudget)
+            {
+                ++missingIdentities;
+            }
+            else
+            {
+                ++skippedIdentities;
+            }
         }
     }
+    kncore::FinishModuleInventory(moduleResult, missingIdentities, skippedIdentities);
     moduleResult.Limitations.Push(knjson::Value(L"Module identities use already loaded matched symbols within a five-second budget; "
                                                 L"deferred or missing identities remain unknown."));
-    complete = complete && moduleResult.State == kncore::Status::Success && moduleResult.Collected.Complete;
     snapshot.Collections.emplace(L"modules", moduleResult.ToJson());
+    const bool complete = std::all_of(snapshot.Collections.begin(), snapshot.Collections.end(), [](const auto &item)
+    {
+        return kncore::CompleteSnapshotCollection(item.second);
+    });
     FILETIME ended = {};
     GetSystemTimePreciseAsFileTime(&ended);
     snapshot.Metadata.Set(L"completedUtcFileTime", knjson::Value(fileTime(ended)));
-    const bool stable = ctx.Session.RefreshStamp() == stamp;
-    snapshot.Metadata.Set(L"endTarget", ctx.Session.RefreshStamp().ToJson());
+    const auto endStamp = ctx.Session.RefreshStamp();
+    const bool stable = endStamp == stamp;
+    snapshot.Metadata.Set(L"endTarget", endStamp.ToJson());
     snapshot.Metadata.Set(L"targetStable", knjson::Value(stable));
     snapshot.Metadata.Set(L"collectionComplete", knjson::Value(complete && stable));
     const auto cancelled = [&]()
@@ -822,11 +925,15 @@ void SnapshotCmd(Ctx &ctx)
     ctx.Out.Details.CommandId = L"!snapshot";
     ctx.Out.Details.Stamp = stamp;
     ctx.Out.AddLine(L"[snapshot] committed directory: " + ctx.Args[1]);
-    if (!stable || !complete)
+    kncore::SummarizeSnapshot(ctx.Out.Details, snapshot, stable);
+    if (!stable)
     {
-        ctx.Out.Details.State = stable ? kncore::Status::Partial : kncore::Status::StaleContext;
-        ctx.Out.Details.Collected.Complete = false;
-        ctx.Out.AddLine(L"[snapshot] files saved; some collections are incomplete, with limits recorded in each result");
+        ctx.Out.AddLine(L"[snapshot] context changed during collection");
+    }
+    for (const auto &gap : ctx.Out.Details.Analysis.Get(L"incompleteCollectors").Items())
+    {
+        ctx.Out.AddLine(L"[snapshot.gap] " + gap.Get(L"collector").AsString(L"") + L" " +
+                        gap.Get(L"status").AsString(L"") + L" reason=" + gap.Get(L"reason").AsString(L""));
     }
 }
 

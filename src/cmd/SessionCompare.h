@@ -32,6 +32,7 @@ struct HandlePhase
     bool InputPresent = false;
     bool Comparable = false;
     std::wstring Reason;
+    std::set<std::wstring> OwnerScopes;
     std::vector<HandleObservation> Observations;
     std::vector<ExcludedRow> Excluded;
 };
@@ -39,7 +40,8 @@ struct HandlePhase
 inline bool ParseAccessMask(const std::wstring &text, uint32_t *value)
 {
     uint64_t wide = 0;
-    if (text.size() < 3 || text.size() > 10 || !(text.starts_with(L"0x") || text.starts_with(L"0X")) ||
+    // The collector uses Hex(uint64_t) even for a 32-bit access mask.
+    if (value == nullptr || text.size() < 3 || text.size() > 18 || !(text.starts_with(L"0x") || text.starts_with(L"0X")) ||
         !kncore::ParseUnsigned(text, 16, &wide) || wide > 0xffffffffull)
     {
         return false;
@@ -75,27 +77,24 @@ inline bool HandleRowUsable(const knjson::Value &row, const std::wstring &target
 
 // The owner instance is only known when the same stop's process list names that
 // PID with exactly one creation time.
-inline bool ResolveOwner(const std::vector<knjson::Value> &processRows, const std::wstring &ownerPid, std::wstring *createTime)
+inline std::map<std::wstring, std::wstring> ProcessInstances(const knjson::Value &processRows)
 {
-    std::set<std::wstring> times;
-    for (const auto &row : processRows)
+    std::map<std::wstring, std::wstring> owners;
+    for (const auto &row : processRows.Items())
     {
-        if (row.Get(L"kind").AsString(L"") != L"Process" || row.Get(L"pid").AsString(L"") != ownerPid)
+        if (row.Get(L"kind").AsString(L"") != L"Process")
         {
             continue;
         }
+        const auto pid = row.Get(L"pid").AsString(L"");
         const auto created = row.Get(L"createTime").AsString(L"");
-        if (!created.empty())
+        auto [it, inserted] = owners.emplace(pid, created);
+        if (!inserted && it->second != created)
         {
-            times.insert(created);
+            it->second.clear();
         }
     }
-    if (times.size() != 1)
-    {
-        return false;
-    }
-    *createTime = *times.begin();
-    return true;
+    return owners;
 }
 
 struct HandleChange
@@ -111,7 +110,7 @@ struct HandleChange
 inline std::vector<HandleChange> CompareHandleMasks(const HandlePhase &before, const HandlePhase &after)
 {
     std::vector<HandleChange> changes;
-    if (!before.Comparable || !after.Comparable)
+    if (!before.Comparable || !after.Comparable || before.OwnerScopes != after.OwnerScopes)
     {
         return changes;
     }

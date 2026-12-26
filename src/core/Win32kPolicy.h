@@ -143,7 +143,7 @@ inline Win32kPolicyDecision EvaluateWin32kPolicy(const Win32kProcessPolicy &poli
     return decision;
 }
 
-inline knjson::Value Win32kPolicyRow(const Win32kProcessPolicy &policy, const Win32kPolicySession *session)
+inline knjson::Value Win32kPolicyRow(const Win32kProcessPolicy &policy, const Win32kPolicySession *session, bool current = false)
 {
     auto row = policy.Process.ToJson();
     row.Set(L"kind", knjson::Value(L"Win32kProcessPolicy"));
@@ -161,7 +161,7 @@ inline knjson::Value Win32kPolicyRow(const Win32kProcessPolicy &policy, const Wi
     row.Set(L"win32kDisable", flag(0x1000));
     row.Set(L"win32kDisableAudit", flag(0x2000));
     row.Set(L"policyScope", knjson::Value(L"Process filter policy; syscall execution and GUI conversion are separate"));
-    row.Set(L"profile", knjson::Value(L"WIN32KBASE-28000.2952-filter-policy"));
+    row.Set(L"profile", knjson::Value(current ? L"WIN32KBASE-28000.3501-filter-policy" : L"WIN32KBASE-28000.2952-filter-policy"));
     if (session)
     {
         row.Set(L"sessionState", knjson::Value(Hex(session->Root)));
@@ -185,8 +185,11 @@ class Win32kPolicySnapshot
 
     template <typename Hash>
     void Capture(TargetReader &reader, const TargetArchitecture &architecture, const std::vector<ProcessRow> &processes,
-                 uint64_t image, uint64_t nt, uint64_t base, WalkBudget &budget, Hash hash)
+                 uint64_t image, uint64_t nt, uint64_t base, WalkBudget &budget, Hash hash, bool current)
     {
+        const auto layout = PolicyLayout(current);
+        const auto &routes = current ? Win32kRoutes3501 : Win32kRoutes;
+        const auto &bindings = Win32kPolicyCode(current);
         using Range = DispatchSnapshot::Range;
         const auto capture = [&](std::vector<Range> ranges, bool check = true)
         {
@@ -217,9 +220,9 @@ class Win32kPolicySnapshot
             }
         }
         capture(fields);
-        capture({{image + 0x89ca0, 8}, {image + 0x89cd8, 8}, {image + 0x89ce0, 4}, {image + 0x73a80, 16}});
-        const auto high = Memory.Number(image + 0x89ca0);
-        const auto count = Memory.Number(image + 0x89ce0, 4);
+        capture({{image + layout.HighSessions, 8}, {image + layout.LowSession, 8}, {image + layout.SessionCount, 4}, {image + layout.Helpers, 16}});
+        const auto high = Memory.Number(image + layout.HighSessions);
+        const auto count = Memory.Number(image + layout.SessionCount, 4);
         if (!CheckWalkDeadline(budget))
         {
             return;
@@ -236,7 +239,7 @@ class Win32kPolicySnapshot
         fields.clear();
         for (uint64_t id = 0; id <= *count; ++id)
         {
-            const auto root = Memory.Number(id == 0 ? image + 0x89cd8 : *high + (id - 1) * 8);
+            const auto root = Memory.Number(id == 0 ? image + layout.LowSession : *high + (id - 1) * 8);
             if (DispatchPointer(architecture, root))
             {
                 Sessions[id].Root = *root;
@@ -251,7 +254,7 @@ class Win32kPolicySnapshot
             session.User = Memory.Number(session.Root);
             if (DispatchPointer(architecture, session.User))
             {
-                fields.emplace_back(*session.User + 0x11510, 7 * 8);
+                fields.emplace_back(*session.User + layout.BitmapTable, 7 * 8);
             }
             const auto api = Memory.Number(session.Root + 0x88);
             if (DispatchPointer(architecture, api))
@@ -272,7 +275,7 @@ class Win32kPolicySnapshot
             for (size_t set = 0; set < 7; ++set)
             {
                 auto &bitmap = session.Bitmaps[set];
-                bitmap.Address = DispatchPointer(architecture, session.User) ? Memory.Number(*session.User + 0x11510 + set * 8) : std::nullopt;
+                bitmap.Address = DispatchPointer(architecture, session.User) ? Memory.Number(*session.User + layout.BitmapTable + set * 8) : std::nullopt;
                 if (bitmap.Address && *bitmap.Address != 0 && KernelReadRange(architecture, *bitmap.Address, 188))
                 {
                     fields.emplace_back(*bitmap.Address, 188);
@@ -281,27 +284,27 @@ class Win32kPolicySnapshot
         }
         capture(fields);
         DispatchSnapshot code;
-        fields = {{image + 0xa3330, 4096}, {image + 0xa4330, 1892}, {image + 0xa4a94, 1497}};
+        fields = {{image + layout.FilterTable, 4096}, {image + layout.FilterTable + 4096, 1892}, {image + layout.Returns, 1497}};
         capture(fields);
         fields.clear();
         for (uint32_t index = 0; index < 1497; ++index)
         {
-            fields.emplace_back(image + 0x2fcc0 + uint64_t(index) * 176, 167);
+            fields.emplace_back(image + layout.Wrappers + uint64_t(index) * 176, 167);
         }
         for (const auto index : {1497, 1498})
         {
-            fields.emplace_back(image + Win32kRoutes[index].Entry, Win32kRoutes[index].Size);
+            fields.emplace_back(image + routes[index].Entry, routes[index].Size);
         }
         code.Capture(reader, architecture, budget, fields);
-        const std::array<uint64_t, 7> calls{0, nt + 0x45d7c0, nt + 0x2cb700, nt + 0xc79860, nt + 0x5438f0, 0, 0};
-        const bool helpers = Memory.Number(image + 0x73a88) == image + 0x9930 && Memory.Number(image + 0x73a80) == image + 0x19320 &&
-            VerifyDispatchRoute(code, Win32kRoutes[1497], image, calls, hash) && VerifyDispatchRoute(code, Win32kRoutes[1498], image, calls, hash);
+        const auto calls = Win32kDispatchCalls(nt, current, 0);
+        const bool helpers = Memory.Number(image + layout.Helpers + 8) == image + routes[1497].Entry && Memory.Number(image + layout.Helpers) == image + routes[1498].Entry &&
+            VerifyDispatchRoute(code, routes[1497], image, calls, hash) && VerifyDispatchRoute(code, routes[1498], image, calls, hash);
         for (auto &[id, session] : Sessions)
         {
             const auto api = Memory.Number(session.Root + 0x88);
             const auto host = DispatchPointer(architecture, api) ? Memory.Number(*api + 0x18) : std::nullopt;
             session.HelpersVerified = helpers && DispatchPointer(architecture, host) &&
-                Memory.Number(*host + 0x18) == base + 0x1760b0 && Memory.Number(*host + 0x20) == base + 0x105450;
+                Memory.Number(*host + 0x18) == base + bindings[1].Rva && Memory.Number(*host + 0x20) == base + bindings[0].Rva;
             for (auto &bitmap : session.Bitmaps)
             {
                 if (!bitmap.Address || !*bitmap.Address || !KernelReadRange(architecture, *bitmap.Address, 188))
@@ -318,9 +321,9 @@ class Win32kPolicySnapshot
         }
         for (uint32_t i = 0; i < 1497 && CheckWalkDeadline(budget); ++i)
         {
-            const auto encoded = Memory.Number(image + 0xa3330 + uint64_t(i) * 4, 4);
-            Verified[i] = encoded && DecodeServiceEntry(image + 0xa3330, static_cast<int32_t>(*encoded)) == image + 0x2fcc0 + uint64_t(i) * 176 &&
-                VerifyFilterWrapper(code, Win32kRoutes[i], i, image, nt) && Memory.Number(image + 0xa4a94 + i, 1).has_value();
+            const auto encoded = Memory.Number(image + layout.FilterTable + uint64_t(i) * 4, 4);
+            Verified[i] = encoded && DecodeServiceEntry(image + layout.FilterTable, static_cast<int32_t>(*encoded)) == image + layout.Wrappers + uint64_t(i) * 176 &&
+                VerifyFilterWrapper(code, routes[i], i, image, nt, current) && Memory.Number(image + layout.Returns + i, 1).has_value();
         }
     }
 

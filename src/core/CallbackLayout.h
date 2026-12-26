@@ -1,6 +1,6 @@
 #pragma once
 
-#include "CollectorRead.h"
+#include "Build28000_3501.h"
 #include <array>
 #include <cwchar>
 #include <string_view>
@@ -19,14 +19,6 @@ enum class CallbackFamily
     Registry
 };
 
-struct CallbackCodeWindow
-{
-    const wchar_t *Symbol;
-    uint32_t SymbolRva;
-    uint32_t Offset;
-    const wchar_t *Bytes;
-};
-
 inline bool CallbackProfile28000Identity(const ModuleIdentity &identity)
 {
     return identity.Matched && identity.Machine == 0x8664 && identity.PdbAge == 1 && identity.Timestamp == 0xe1a9f520 &&
@@ -37,12 +29,12 @@ inline bool CallbackProfile28000Identity(const ModuleIdentity &identity)
 
 inline const wchar_t *CallbackProfileName(const ModuleIdentity &identity)
 {
-    return CallbackProfile28000Identity(identity) ? CallbackProfile28000Id : CallbackProfileId;
+    return build3501::Nt(identity) ? build3501::Callbacks : CallbackProfile28000Identity(identity) ? CallbackProfile28000Id : CallbackProfileId;
 }
 
 inline bool CallbackProfileIdentity(const ModuleIdentity &identity)
 {
-    return CallbackProfile28000Identity(identity) ||
+    return build3501::Nt(identity) || CallbackProfile28000Identity(identity) ||
            (identity.Matched && identity.Machine == 0x8664 && identity.PdbAge == 1 && identity.Timestamp == 0x90b083da &&
            identity.ImageSize == 0x1450000 &&
            _wcsicmp(identity.PdbGuid.c_str(), L"{11D7FE79-CC24-5612-0555-03EE86BB0E3E}") == 0 &&
@@ -148,16 +140,34 @@ inline const wchar_t *NotifyTableName(CallbackFamily family)
     }
 }
 
-inline uint32_t NotifyTableRva(CallbackFamily family, bool build28000 = false)
+inline std::span<const CallbackCodeWindow> CallbackWindows3501(CallbackFamily family)
 {
     switch (family)
     {
     case CallbackFamily::Process:
-        return build28000 ? 0xf0a380 : 0xf05440;
+        return build3501::process;
     case CallbackFamily::Thread:
-        return build28000 ? 0xf0a580 : 0xf05240;
+        return build3501::thread;
     case CallbackFamily::Image:
-        return build28000 ? 0xf0a180 : 0xf05640;
+        return build3501::image;
+    case CallbackFamily::Object:
+        return build3501::object;
+    case CallbackFamily::Registry:
+        return build3501::registry;
+    }
+    return {};
+}
+
+inline uint32_t NotifyTableRva(CallbackFamily family, bool build28000 = false, bool current = false)
+{
+    switch (family)
+    {
+    case CallbackFamily::Process:
+        return current ? 0xf0ad20 : build28000 ? 0xf0a380 : 0xf05440;
+    case CallbackFamily::Thread:
+        return current ? 0xf0af20 : build28000 ? 0xf0a580 : 0xf05240;
+    case CallbackFamily::Image:
+        return current ? 0xf0ab20 : build28000 ? 0xf0a180 : 0xf05640;
     default:
         return 0;
     }
@@ -170,21 +180,22 @@ const wchar_t *VerifyCallbackProfile(TargetReader &reader, const ModuleIdentity 
     do
     {
         const bool build28000 = CallbackProfile28000Identity(identity);
-        const auto windows = CallbackProfileWindows(family, build28000);
+        const bool current = build3501::Nt(identity);
+        const auto windows = current ? CallbackWindows3501(family) : CallbackProfileWindows(family, build28000);
         if (!CallbackProfileIdentity(identity) || windows.empty())
         {
             reason = L"NoMatchingCallbackProfile";
             break;
         }
         if (family == CallbackFamily::Registry &&
-            (resolve(L"CallbackListHead") != identity.Base + (build28000 ? 0xefc450 : 0xef78e0) ||
-             resolve(L"CmpCallBackCount") != identity.Base + (build28000 ? 0xeefe54 : 0xeef98c)))
+            (resolve(L"CallbackListHead") != identity.Base + (current ? 0xefc610 : build28000 ? 0xefc450 : 0xef78e0) ||
+             resolve(L"CmpCallBackCount") != identity.Base + (current ? 0xeeff4c : build28000 ? 0xeefe54 : 0xeef98c)))
         {
             reason = L"RegistryCallbackSymbolMismatch";
             break;
         }
         if (family != CallbackFamily::Object && family != CallbackFamily::Registry &&
-            resolve(NotifyTableName(family)) != identity.Base + NotifyTableRva(family, build28000))
+            resolve(NotifyTableName(family)) != identity.Base + NotifyTableRva(family, build28000, current))
         {
             reason = L"CallbackTableSymbolMismatch";
             break;
@@ -198,7 +209,7 @@ const wchar_t *VerifyCallbackProfile(TargetReader &reader, const ModuleIdentity 
             }
             const auto count = std::wcslen(window.Bytes) / 2;
             const uint64_t rva = static_cast<uint64_t>(window.SymbolRva) + window.Offset;
-            if (count == 0 || count > 256 || rva >= identity.ImageSize || count > identity.ImageSize - rva)
+            if (std::wcslen(window.Bytes) % 2 != 0 || count == 0 || count > 256 || rva >= identity.ImageSize || count > identity.ImageSize - rva)
             {
                 reason = L"CallbackCodeRangeInvalid";
                 break;

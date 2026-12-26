@@ -28,7 +28,9 @@ inline bool CiHashProfileIdentity(const ModuleIdentity &identity)
 
 inline const wchar_t *KernelProfileName(const ModuleIdentity &identity)
 {
-    return CiHashProfileIdentity(identity) ? CiHashProfileId :
+    return build3501::Nt(identity) ? build3501::Kernel :
+           build3501::CodeIntegrity(identity) ? build3501::Ci :
+           CiHashProfileIdentity(identity) ? CiHashProfileId :
            CallbackProfile28000Identity(identity) ? KernelSymbolProfile28000Id : KernelSymbolProfileId;
 }
 
@@ -345,21 +347,81 @@ template <typename Resolve>
 const wchar_t *VerifyKernelProfile(TargetReader &reader, const ModuleIdentity &identity, KernelLayoutFamily family, Resolve resolve)
 {
     const bool build28000 = CallbackProfile28000Identity(identity);
-    const bool matched = (family == KernelLayoutFamily::Win32kService || family == KernelLayoutFamily::Win32kDispatch) ? Win32kServiceProfileIdentity(identity) :
-                         family == KernelLayoutFamily::CiHash ? CiHashProfileIdentity(identity) :
-                         family == KernelLayoutFamily::Piddb ? build28000 : CallbackProfileIdentity(identity);
-    if (!matched || KernelProfileWindows(family, build28000).empty())
+    const bool gui = family == KernelLayoutFamily::Win32kService || family == KernelLayoutFamily::Win32kDispatch;
+    const bool ci = family == KernelLayoutFamily::CiHash;
+    const bool current = gui ? build3501::Win32k(identity) : ci ? build3501::CodeIntegrity(identity) : build3501::Nt(identity);
+    const bool legacy = gui ? Win32kServiceProfileIdentity(identity) : ci ? CiHashProfileIdentity(identity) :
+                        family == KernelLayoutFamily::Piddb ? build28000 : CallbackProfileIdentity(identity);
+    auto windows = KernelProfileWindows(family, build28000);
+    auto symbols = KernelProfileSymbols(family, build28000);
+    if (current)
+    {
+        switch (family)
+        {
+        case KernelLayoutFamily::Win32kDispatch:
+            windows = build3501::dispatch;
+            symbols = build3501::dispatchSymbols;
+            break;
+        case KernelLayoutFamily::FilteredService:
+            windows = build3501::filtered;
+            symbols = build3501::filteredSymbols;
+            break;
+        case KernelLayoutFamily::Win32kService:
+            windows = build3501::services;
+            symbols = build3501::servicesSymbols;
+            break;
+        case KernelLayoutFamily::CiHash:
+            windows = build3501::ciHash;
+            symbols = build3501::ciHashSymbols;
+            break;
+        case KernelLayoutFamily::AlpcPorts:
+            windows = build3501::alpc;
+            symbols = build3501::alpcSymbols;
+            break;
+        case KernelLayoutFamily::ObjectTypes:
+            windows = build3501::types;
+            symbols = build3501::typesSymbols;
+            break;
+        case KernelLayoutFamily::ObjectNames:
+            windows = build3501::names;
+            symbols = build3501::namesSymbols;
+            break;
+        case KernelLayoutFamily::ShadowService:
+            windows = build3501::shadow;
+            symbols = build3501::shadowSymbols;
+            break;
+        case KernelLayoutFamily::HostSilo:
+            windows = build3501::silo;
+            symbols = build3501::siloSymbols;
+            break;
+        case KernelLayoutFamily::Nmi:
+            windows = build3501::nmi;
+            symbols = build3501::nmiSymbols;
+            break;
+        case KernelLayoutFamily::Unloaded:
+            windows = build3501::unloaded;
+            symbols = build3501::unloadedSymbols;
+            break;
+        case KernelLayoutFamily::Piddb:
+            windows = build3501::piddb;
+            symbols = build3501::piddbSymbols;
+            break;
+        default:
+            return L"NoMatchingKernelProfile";
+        }
+    }
+    if ((!legacy && !current) || windows.empty())
     {
         return L"NoMatchingKernelProfile";
     }
-    for (const auto &[name, rva] : KernelProfileSymbols(family, build28000))
+    for (const auto &[name, rva] : symbols)
     {
         if (rva >= identity.ImageSize || resolve(name) != identity.Base + rva)
         {
             return L"KernelProfileSymbolMismatch";
         }
     }
-    for (const auto &window : KernelProfileWindows(family, build28000))
+    for (const auto &window : windows)
     {
         const size_t digits = std::wcslen(window.Bytes);
         const size_t count = digits / 2;

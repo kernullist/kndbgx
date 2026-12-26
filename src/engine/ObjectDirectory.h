@@ -44,6 +44,10 @@ class ObjectDirectoryWalker
     // Same walk, providing each entry's directory name to the visitor.
     bool VisitDirectoryNamed(const wchar_t *directoryName, const NamedDirectoryVisitor &visitor, std::wstring *error);
 
+    // Share the walk deadline with record reads. Names are optional for typed objects.
+    bool VisitDirectoryEntries(const wchar_t *directoryName, const NamedDirectoryVisitor &visitor, std::wstring *error,
+                               kncore::WalkBudget &budget, bool readEntryNames);
+
     // Recursively walks the whole namespace from the root. The visitor
     // is invoked for selected-type objects; unrelated names are not read.
     // Sub-directories are descended up to maxDepth levels.

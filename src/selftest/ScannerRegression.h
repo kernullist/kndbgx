@@ -4,6 +4,7 @@
 #include "../core/ScannerRules.h"
 #include "../core/KernelAnalysis.h"
 #include "../core/Pool.h"
+#include "../core/PageTableReader.h"
 #include "../core/PeIdentity.h"
 #include "../core/HashCatalog.h"
 #include "../core/Epochs.h"
@@ -100,6 +101,26 @@ template <typename Check> void RunScannerRegression(Check check)
     check(!cancelledCpu.Consume(node, architecture) && cancelledCpu.Report.State == Status::Cancelled,
           "cpu.preparation-cancellation-is-preserved");
     WalkBudget minifilter;
+    {
+        WalkBudget descriptors;
+        StartIdtTraversal(descriptors, true, ready - std::chrono::seconds(6));
+        check(descriptors.Consume(node, architecture), "idt.stopped-target-second-processor-survives-a-slow-first-read");
+        StartIdtTraversal(descriptors, true, ready + std::chrono::seconds(20));
+        check(descriptors.Deadline == ready + std::chrono::seconds(24), "idt.all-processors-share-one-deadline");
+        WalkBudget expired;
+        StartIdtTraversal(expired, true, ready - std::chrono::seconds(31));
+        check(!expired.CanRead() && expired.Report.State == Status::Partial, "idt.expired-table-read-stays-partial");
+        WalkBudget running;
+        StartIdtTraversal(running, false, ready - std::chrono::seconds(6));
+        check(!running.CanRead() && running.Report.State == Status::Partial, "idt.running-target-keeps-short-deadline");
+    }
+    check(ValidMinifilterOperation(32, FixtureField(0, 1), FixtureField(8, 8), FixtureField(16, 8)),
+          "minifilter.bounded-registration-fields");
+    check(!ValidMinifilterOperation(0, FixtureField(0, 1), FixtureField(8, 8), FixtureField(16, 8)) &&
+              !ValidMinifilterOperation(16, FixtureField(0, 1), FixtureField(8, 8), FixtureField(16, 8)) &&
+              !ValidMinifilterOperation(32, FixtureField(0, 1), FixtureField(8, 8), FixtureField(12, 8)) &&
+              !ValidMinifilterOperation(32, FixtureField(0, 1), FixtureField(UINT32_MAX, 8), FixtureField(16, 8)),
+          "minifilter.rejects-zero-stride-overlap-and-out-of-record-fields");
     StartMinifilterTraversal(minifilter, ready - std::chrono::seconds(6));
     check(minifilter.Consume(node, architecture), "minifilter.slow-walk-survives-the-general-five-second-limit");
     const auto minifilterDeadline = minifilter.Deadline;
@@ -193,9 +214,84 @@ template <typename Check> void RunScannerRegression(Check check)
     size = UINT64_MAX;
     std::memcpy(pool.data() + 16, &size, 8);
     check(!ParseBigPool64(pool, entries), "pool.overflow-allocation-rejected");
+    {
+        const PoolPageCoverage absent{4, 4, 0, 4};
+        const PoolPageCoverage mixed{4, 4, 0, 1};
+        const PoolPageCoverage failed{4, 4, 1, 3};
+        const PoolPageCoverage present{4, 4, 0, 0};
+        check(absent.MappingComplete() && !absent.PermissionsComplete() && !absent.AnyPresent(),
+              "pool.absent-pages-have-no-permission-observation");
+        check(mixed.MappingComplete() && !mixed.PermissionsComplete() && mixed.AnyPresent(),
+              "pool.partial-residency-is-not-complete-permission-coverage");
+        check(!failed.MappingComplete() && !failed.AnyPresent() && present.PermissionsComplete() && present.AnyPresent(),
+              "pool.unreadable-entry-is-not-a-known-absent-page");
+    }
     check(PoolPageCount({node + 1, 4096}) == 2, "pool.unaligned-allocation-last-page-included");
 
     const PoolTableLayout tableLayout{32, 0, 8, 16, 8};
+    {
+        ByteFixture pageMemory;
+        pageMemory.Text(0x1000, "", 4096);
+        pageMemory.Put(0x1ff8, 0x1234);
+        WalkBudget frozenBudget;
+        PageTableReader cached(pageMemory, frozenBudget, true);
+        uint64_t slot = 0;
+        check(cached.ReadExact(AddressSpace::Physical, 0x1000, &slot) &&
+                  cached.ReadExact(AddressSpace::Physical, 0x1ff8, &slot) && slot == 0x1234 &&
+                  cached.Pages == 1 && cached.Hits == 1 && pageMemory.Reads == 1,
+              "page-cache.boundary-slots-share-one-exact-page");
+        pageMemory.Put(0x1ff8, 0x5678);
+        check(cached.ReadExact(AddressSpace::Virtual, 0x1ff8, &slot) && slot == 0x5678,
+              "page-cache.never-mixes-address-spaces");
+        PageTableReader live(pageMemory, frozenBudget, false);
+        check(live.ReadExact(AddressSpace::Physical, 0x1ff8, &slot) && slot == 0x5678 && live.Pages == 0,
+              "page-cache.live-target-reads-directly");
+        pageMemory.Put(0x2008, 0x9999);
+        check(cached.ReadExact(AddressSpace::Physical, 0x2008, &slot) && slot == 0x9999 &&
+                  !cached.ReadExact(AddressSpace::Physical, 0x2010, &slot) && cached.Fallbacks == 2,
+              "page-cache.sparse-read-retries-exact-slot-and-never-caches-holes");
+        const auto before = pageMemory.Reads;
+        frozenBudget.Cancelled = []()
+        {
+            return true;
+        };
+        check(!cached.ReadExact(AddressSpace::Physical, 0x1ff8, &slot) && frozenBudget.Report.State == Status::Cancelled &&
+                  pageMemory.Reads == before, "page-cache.cancel-stops-even-cache-hit");
+        for (const auto terminal : {Status::StaleContext, Status::Cancelled, Status::InternalFault})
+        {
+            WalkBudget requested;
+            TerminalReadFixture stopped(pageMemory, terminal, 1);
+            PageTableReader guarded(stopped, requested, true);
+            check(!guarded.ReadExact(AddressSpace::Physical, 0x1ff8, &slot) && stopped.Requests == 1 &&
+                      requested.Stopped && requested.Report.State == terminal, "page-cache.no-terminal-fallback");
+        }
+    }
+    {
+        auto layout = tableLayout;
+        auto flags = FixtureField(12, 4);
+        flags.BitOffset = 8;
+        flags.BitWidth = 12;
+        layout.WdkPoolFlags = HasWdkPoolFlags(layout, flags);
+        flags.BitWidth = 11;
+        check(layout.WdkPoolFlags && !HasWdkPoolFlags(layout, flags) && !HasWdkPoolFlags(layout, {}),
+              "pool.flags-bit-field-must-match-pdb");
+        std::array<unsigned char, 32> raw = {};
+        const uint64_t allocation = 0xffff880000010000ULL;
+        std::memcpy(raw.data(), &allocation, 8);
+        raw[17] = 16;
+        for (const uint32_t bits : {0x48u, 0x80u, 0x102u, 0x108u, 0u, 0x140u, 0xc0u})
+        {
+            const uint32_t word = (bits << 8) | 0xfff000ffu;
+            std::memcpy(raw.data() + 12, &word, 4);
+            BigPoolEntry decoded;
+            const bool known = bits == 0x48 || bits == 0x80 || bits == 0x102 || bits == 0x108;
+            check(DecodePoolTableEntry64(raw.data(), layout, decoded) == PoolTableEntryKind::Entry &&
+                      decoded.NonPagedKnown == known && decoded.NonPaged == (bits == 0x48 || bits == 0x80),
+                  "pool.flags-class-only-from-one-unambiguous-residency-bit");
+            check(DecodePoolTableEntry64(raw.data(), tableLayout, decoded) == PoolTableEntryKind::Entry &&
+                      !decoded.NonPagedKnown, "pool.no-class-from-unverified-layout");
+        }
+    }
     ByteFixture poolGlobals;
     poolGlobals.Put(node, node + 0x1000);
     poolGlobals.Put(node + 8, 128, 4);

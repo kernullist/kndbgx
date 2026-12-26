@@ -9,6 +9,7 @@
 #include "../core/IrpAnalysis.h"
 #include "../core/EtwEvidence.h"
 #include "../util/ArtifactWriter.h"
+#include "../util/SnapshotStore.h"
 #include "../cmd/Dispatcher.h"
 #include "../cmd/CommandSpec.h"
 #include <set>
@@ -427,6 +428,44 @@ inline void RunKernelAnalysisRegression(CheckFn check)
     check(kncmd::evidence::RoutineValuedField(L"routine") && !kncmd::evidence::RoutineValuedField(L"slot") &&
               kncmd::evidence::OwnershipDerived(L"IncompleteModuleInventory"),
           "investigation.routine-value-and-ownership-evidence-are-separate");
+    check(!kncmd::evidence::RoutineValuedField(L"dispatchSlot") && !kncmd::evidence::RoutineValuedField(L"StartAddress"),
+          "investigation.dispatch-storage-and-unloaded-image-start-are-not-routines");
+    auto staleSource = references;
+    staleSource.Data.State = Status::StaleContext;
+    const auto staleHits = kncmd::evidence::ReferencesInRange(
+        {{staleSource.Id, std::make_shared<const kncore::StoredResult>(staleSource)}}, candidate, candidateRange, candidate.Data.Stamp);
+    check(staleHits.empty(), "investigation.failed-captures-cannot-corroborate-an-address");
+    for (const auto *name : {L"driver-sessions", L"driver-timeline", L"driver-handoff"})
+    {
+        auto offline = references.Data;
+        offline.CommandId = name;
+        check(kncore::ResultAddressFields(inside, &offline).Items().empty(),
+              "investigation.offline-reports-do-not-borrow-live-addresses");
+    }
+    auto otherStop = references.Data;
+    ++otherStop.Stamp.StopEpoch;
+    const bool retainedInputs = kncore::Results().Publish(candidate.Id, candidate.Data, L"") &&
+                                kncore::Results().Publish(L"other-stop-fixture", otherStop, L"");
+    const auto historical = kncmd::DispatchCommand(detached, L"driver-address mapper-fixture 0 other-stop-fixture");
+    check(retainedInputs && historical.Data.State == Status::Partial &&
+              historical.Output.find(L"SourceCaptureMismatch") != std::wstring::npos &&
+              !historical.Data.Rows.Items().empty() &&
+              kncore::ResultAddressFields(historical.Data.Rows.Items()[0], &historical.Data).Items().empty(),
+          "investigation.historical-candidates-keep-their-original-address-context");
+    auto current = candidate.Data;
+    current.Stamp = detached.RefreshStamp();
+    auto moduleInventory = current;
+    moduleInventory.CommandId = L"lm";
+    moduleInventory.Rows = knjson::Value::MakeArray();
+    knjson::Value trailingModule;
+    knjson::Parse(LR"({"kind":"Module","name":"test.sys","base":"0xffff800000001ff0","size":"32"})", &trailingModule);
+    moduleInventory.Rows.Push(trailingModule);
+    const bool currentInputs = kncore::Results().Publish(L"current-mapper", current, L"") &&
+                               kncore::Results().Publish(L"current-modules", moduleInventory, L"");
+    const auto addressView = kncmd::DispatchCommand(detached, L"driver-address current-mapper 0 current-modules");
+    check(currentInputs && !addressView.Data.Rows.Items().empty() && addressView.Output.find(L"KnownModuleOverlap") != std::wstring::npos &&
+              !kncore::ResultAddressFields(addressView.Data.Rows.Items()[0], &addressView.Data).Items().empty(),
+          "investigation.current-address-remains-navigable-with-trailing-module-overlap");
 
     // A permission mask is not a read, and a reused PID is not the same process instance.
     knjson::Value handleRow;
@@ -436,6 +475,10 @@ inline void RunKernelAnalysisRegression(CheckFn check)
     std::wstring handleReason;
     check(kncmd::sessions::HandleRowUsable(handleRow, L"42", L"99", &mask, &handleReason) && mask == 0x1000,
           "investigation.handle-mask-is-read-as-a-32bit-mask");
+    handleRow.Set(L"grantedAccess", knjson::Value(kncore::Hex(0x1000)));
+    check(kncmd::sessions::HandleRowUsable(handleRow, L"42", L"99", &mask, &handleReason) && mask == 0x1000 &&
+              !kncmd::sessions::ParseAccessMask(kncore::Hex(0x100000000ull), &mask),
+          "investigation.accept-collector-padded-mask-without-truncation");
     check(!kncmd::sessions::HandleRowUsable(handleRow, L"42", L"100", &mask, &handleReason) &&
               handleReason == L"TargetInstanceNotConfirmed",
           "investigation.reused-pid-is-not-the-same-target-instance");
@@ -483,6 +526,13 @@ inline void RunKernelAnalysisRegression(CheckFn check)
     check(!kncmd::handoff::PlanHandoff(0xffff800000001010, fixtureModule, bindings, std::wstring(64, L'd'),
                                        std::wstring(64, L'b')).FileBound,
           "investigation.another-capture-is-not-bound");
+    auto conflict = bindings.front();
+    conflict.LoadedFileSha256 = std::wstring(64, L'e');
+    check(!kncmd::handoff::PlanHandoff(0xffff800000001010, fixtureModule, {bindings.front(), conflict}, std::wstring(64, L'a'),
+                                       std::wstring(64, L'b')).FileBound,
+          "investigation.conflicting-records-do-not-bind-the-selected-file");
+    check(kncmd::handoff::UniqueModuleRange({fixtureModule, fixtureModule}, fixtureModule.Base, &resolved, &rangeReason),
+          "investigation.repeated-identical-module-observations-are-one-owner");
     std::wstring rangeProblem;
     check(kncmd::handoff::ValidateReadRanges({{0x1000, 0x20}, {0x1020, 0x10}}, &rangeProblem),
           "investigation.contiguous-acquired-ranges-are-kept");
@@ -491,6 +541,9 @@ inline void RunKernelAnalysisRegression(CheckFn check)
           "investigation.overlapping-acquired-ranges-are-refused");
     check(!kncmd::handoff::ValidateReadRanges({{0x1000, 0}}, &rangeProblem),
           "investigation.zero-sized-acquired-range-is-refused");
+    check(kncmd::handoff::ValidateReadRanges({{UINT64_MAX, 1}}, &rangeProblem) &&
+              !kncmd::handoff::ValidateReadRanges({{UINT64_MAX, 2}}, &rangeProblem),
+          "investigation.last-byte-valid-wrapped-read-refused");
     knjson::Value memoryRows;
     knjson::Parse(LR"([{"kind":"MemoryBytes","address":"0x1000","bytes":[65,66,null,null,69]},{"kind":"MemoryBytes","address":"0x1005","bytes":[70,71]},{"kind":"MemoryBytes","address":"0x1010","bytes":[null,null]}])",
                   &memoryRows);
@@ -498,6 +551,18 @@ inline void RunKernelAnalysisRegression(CheckFn check)
     check(acquired.size() == 2 && acquired[0].Start == 0x1000 && acquired[0].Size == 2 && acquired[1].Start == 0x1004 &&
               acquired[1].Size == 3,
           "investigation.unread-bytes-are-not-exported-as-acquired");
+    auto repeated = knjson::Value::MakeArray();
+    for (size_t i = 0; i < 65; ++i)
+    {
+        repeated.Push(memoryRows.Items()[0]);
+    }
+    repeated.Push(memoryRows.Items()[1]);
+    const auto merged = kncmd::handoff::AcquiredRangesOf(repeated);
+    check(merged.size() == 2 && merged.back().Size == 3, "investigation.repeated-reads-do-not-hide-later-acquired-bytes");
+    knjson::Value mixedRows;
+    knjson::Parse(LR"([{"kind":"Other","address":"0x2000","bytes":[1]},{"kind":"MemoryBytes","address":"0x2100","bytes":[-1,256,"?",true]}])",
+                  &mixedRows);
+    check(kncmd::handoff::AcquiredRangesOf(mixedRows).empty(), "investigation.only-read-byte-values-are-acquired");
     check(kncmd::DispatchCommand(detached, L"driver-address missing-result 0").Data.State == Status::InvalidInput,
           "investigation.address-command-needs-a-retained-result");
     check(kncmd::DispatchCommand(detached, L"driver-handoff missing-result 0 missing.json missing.bin").Data.State == Status::InvalidInput,
@@ -545,10 +610,214 @@ inline void RunKernelAnalysisRegression(CheckFn check)
           "investigation.capture-reads-fill-an-unbound-candidate-and-its-source-collection");
     if (handoffFiles)
     {
+        kncore::Result inventory;
+        inventory.CommandId = L"lm";
+        inventory.Stamp = handoffMapperFixture.Stamp;
+        inventory.Collected.Complete = true;
+        knjson::Value loaded;
+        knjson::Parse(LR"({"kind":"Module","name":"test.sys","base":"0xffff800000001000","size":"8192","timestamp":"0x1"})", &loaded);
+        inventory.Rows.Push(loaded);
+        const auto digest = knutil::Sha256File(path).Digest;
+        auto handoffFor = [&](const std::wstring &id)
+        {
+            auto item = bindingEntry;
+            item.Set(L"captureId", knjson::Value(id));
+            item.Set(L"captureSha256", knjson::Value(digest));
+            item.Set(L"loadedFileSha256", knjson::Value(digest));
+            auto entries = knjson::Value::MakeArray();
+            entries.Push(item);
+            auto input = bindingsDocument;
+            input.Set(L"bindings", entries);
+            knutil::ArtifactWriter writer;
+            if (!writer.Open(handoffBindings, true) || !writer.WriteText(input.Write()) || !writer.Commit())
+            {
+                return kncmd::CommandResult{};
+            }
+            return kncmd::DispatchCommand(detached, L"driver-handoff handoff-mapper-fixture 0 \"" + handoffBindings + L"\" \"" +
+                                                       path + L"\" \"" + path + L"\" /NOTE \"fixture note\"");
+        };
+        const auto published = kncore::Results().Publish(L"handoff-lm-fixture", inventory, L"");
+        const auto unrelated = handoffFor(L"unrelated");
+        check(published && unrelated.Data.State == Status::Partial && unrelated.Output.find(L"CaptureIdentityMismatch") != std::wstring::npos &&
+                  unrelated.Data.Analysis.Get(L"idaHandoff").Get(L"file").IsNull(),
+              "investigation.file-hash-with-wrong-capture-cannot-bind");
+        const auto matched = handoffFor(L"handoff-mapper-fixture");
+        const auto &doc = matched.Data.Analysis.Get(L"idaHandoff");
+        check(matched.Ok && matched.Data.Collected.Complete && doc.Get(L"file").Get(L"rva").AsString(L"") == L"0x0" &&
+                  doc.Get(L"note").AsString(L"") == L"fixture note" && doc.Get(L"sources").Items().size() == 2 &&
+                  doc.Get(L"sources").Items()[1].Get(L"inputSha256").AsString(L"") == knutil::Sha256File(handoffBindings).Digest,
+              "investigation.handoff-command-binds-exact-capture-file-note-and-input-digest");
+        auto physical = handoffMemoryFixture;
+        auto physicalRow = physical.Rows.Items().front();
+        physicalRow.Set(L"addressSpace", knjson::Value(L"physical"));
+        physical.Rows = knjson::Value::MakeArray();
+        physical.Rows.Push(physicalRow);
+        check(kncore::Results().Publish(L"handoff-physical-fixture", physical, L"") &&
+                  kncmd::DispatchCommand(detached, L"driver-handoff handoff-physical-fixture 0 \"" + handoffBindings + L"\" \"" +
+                                                       path + L"\"").Data.State == Status::InvalidInput,
+              "investigation.physical-address-not-exported-as-virtual");
         DeleteFileW(handoffBindings.c_str());
         DeleteFileW(path.c_str());
     }
     check(kncmd::DispatchCommand(detached, L"driver-sessions missing.json").Data.State == Status::IOError,
           "investigation.session-plan-missing-file");
+    std::map<std::wstring, std::wstring> handleInputs;
+    const auto sessionPlan = [&](const std::wstring &before, const std::wstring &during, const std::wstring &after,
+                                 const std::wstring &controlBefore, const std::wstring &controlDuring, const std::wstring &controlAfter)
+    {
+        auto entries = knjson::Value::MakeArray();
+        auto addSession = [&](const wchar_t *role, const std::wstring &first, const std::wstring &middle, const std::wstring &last)
+        {
+            knjson::Value entry;
+            knjson::Parse(LR"({"windowsBuild":"26100","gameVersion":"1","antiCheatVersion":"2","targetPid":"42","targetCreateTime":"99"})",
+                          &entry);
+            entry.Set(L"role", knjson::Value(role));
+            auto phases = knjson::Value::MakeObject();
+            auto addPhase = [&](const wchar_t *name, const std::wstring &input)
+            {
+                auto list = knjson::Value::MakeArray();
+                if (!input.empty())
+                {
+                    list.Push(knjson::Value(L"snapshot:" + input));
+                }
+                if (std::wstring_view(role) == L"investigation" && handleInputs.contains(name))
+                {
+                    list.Push(knjson::Value(handleInputs.at(name)));
+                }
+                phases.Set(name, list);
+            };
+            addPhase(L"before", first);
+            addPhase(L"during", middle);
+            addPhase(L"after", last);
+            entry.Set(L"phases", phases);
+            entries.Push(entry);
+        };
+        addSession(L"control", controlBefore, controlDuring, controlAfter);
+        addSession(L"investigation", before, during, after);
+        auto doc = knjson::Value::MakeObject();
+        doc.Set(L"schema", knjson::Value(L"kndbgx.session-compare.v1"));
+        doc.Set(L"sessions", entries);
+        knutil::ArtifactWriter writer;
+        const auto planPath = path + L".sessions.json";
+        if (!writer.Open(planPath) || !writer.WriteText(doc.Write()) || !writer.Commit())
+        {
+            return std::wstring();
+        }
+        const auto response = kncmd::DispatchCommand(detached, L"driver-sessions \"" + planPath + L"\"");
+        DeleteFileW(planPath.c_str());
+        return response.Output;
+    };
+    const auto noCaptures = sessionPlan(L"", L"", L"", L"", L"", L"");
+    check(noCaptures.find(L"BaselineComparisonWithheld") != std::wstring::npos && noCaptures.find(L"NoSnapshotInput") != std::wstring::npos,
+          "investigation.equal-versions-without-observations-are-not-a-baseline");
+    std::vector<std::wstring> createdSnapshots;
+    auto savePhase = [&](const wchar_t *id, const wchar_t *session, bool present, bool complete = true, bool unknownProcess = false)
+    {
+        kncore::Snapshot snapshot;
+        const kncore::SessionStamp stamp{session, 1, 2, 3, 4};
+        snapshot.Metadata.Set(L"schema", knjson::Value(L"kndbgx.snapshot.v2"));
+        snapshot.Metadata.Set(L"target", stamp.ToJson());
+        snapshot.Metadata.Set(L"targetStable", knjson::Value(true));
+        kncore::Result modules;
+        modules.Collected.Complete = complete;
+        if (present)
+        {
+            knjson::Value module;
+            knjson::Parse(LR"({"kind":"Module","name":"fixture","moduleIdentity":"test-image","size":"123"})", &module);
+            modules.Rows.Push(module);
+        }
+        snapshot.Collections.emplace(L"modules", modules.ToJson());
+        kncore::Result processes;
+        processes.Stamp = stamp;
+        processes.Collected.Complete = true;
+        processes.Collected.Unknown = unknownProcess ? 1 : 0;
+        knjson::Value owner;
+        knjson::Parse(LR"({"kind":"Process","pid":"7","createTime":"123","eprocess":"0x1234"})", &owner);
+        processes.Rows.Push(owner);
+        snapshot.Collections.emplace(L"processes", processes.ToJson());
+        auto directory = path + id;
+        if (knutil::SaveSnapshot(directory, snapshot).State != Status::Success)
+        {
+            return std::wstring();
+        }
+        createdSnapshots.push_back(directory);
+        return directory;
+    };
+    const auto absent = savePhase(L".absent", L"subject", false);
+    const auto present = savePhase(L".present", L"subject", true);
+    const auto ctrlAbsent = savePhase(L".control-empty", L"control", false);
+    const auto ctrlPresent = savePhase(L".control-full", L"control", true);
+    const auto offsetChange = sessionPlan(absent, present, present, ctrlAbsent, ctrlAbsent, ctrlPresent);
+    const auto sameChange = sessionPlan(absent, present, present, ctrlAbsent, ctrlPresent, ctrlPresent);
+    check(createdSnapshots.size() == 4 && offsetChange.find(L"BaselineComparisonAvailable") != std::wstring::npos &&
+              offsetChange.find(LR"("repeatInControl":true)") == std::wstring::npos,
+          "investigation.no-cross-phase-or-self-matches");
+    check(sameChange.find(LR"("repeatInControl":true)") != std::wstring::npos,
+          "investigation.same-image-and-transition-repeat");
+    check(offsetChange.find(LR"("repeatInControl":false)") != std::wstring::npos,
+          "investigation.complete-control-without-repeat-is-negative");
+    const auto recycled = sessionPlan(absent, present, present, absent, present, present);
+    check(recycled.find(L"BaselineComparisonWithheld") != std::wstring::npos &&
+              recycled.find(L"SharedControlCapture") != std::wstring::npos &&
+              recycled.find(LR"("repeatInControl":true)") == std::wstring::npos,
+          "investigation.control-cannot-reuse-subject-captures");
+    const auto incomplete = savePhase(L".control-incomplete", L"control", false, false);
+    const auto unknownRepeat = sessionPlan(absent, present, present, ctrlAbsent, incomplete, ctrlPresent);
+    check(unknownRepeat.find(L"SnapshotInputIncomplete") != std::wstring::npos &&
+              unknownRepeat.find(LR"("repeatInControl":false)") == std::wstring::npos,
+          "investigation.incomplete-control-cannot-disprove-repeat");
+    kncore::Result handles;
+    handles.CommandId = L"!handles";
+    handles.Stamp = kncore::SessionStamp{L"subject", 1, 2, 3, 4};
+    handles.Collected.Complete = true;
+    knjson::Parse(LR"({"handleScope":{"ownerPid":"7","targetPid":"42"}})", &handles.Analysis);
+    auto emptyHandles = handles;
+    handles.Rows.Push(handleRow);
+    auto otherTarget = handleRow;
+    otherTarget.Set(L"targetPid", knjson::Value(L"77"));
+    handles.Rows.Push(otherTarget);
+    auto partialHandles = emptyHandles;
+    partialHandles.State = Status::Partial;
+    partialHandles.Collected.Complete = false;
+    auto staleHandles = emptyHandles;
+    ++staleHandles.Stamp.StopEpoch;
+    auto filteredHandles = emptyHandles;
+    knjson::Parse(LR"({"handleScope":{"ownerPid":"8","targetPid":"42"}})", &filteredHandles.Analysis);
+    check(kncore::Results().Publish(L"session-handles", handles, L"") &&
+              kncore::Results().Publish(L"session-empty", emptyHandles, L"") &&
+              kncore::Results().Publish(L"session-partial", partialHandles, L"") &&
+              kncore::Results().Publish(L"session-stale", staleHandles, L"") &&
+              kncore::Results().Publish(L"session-filter", filteredHandles, L""),
+          "investigation.handle-scope-fixtures-retained");
+    handleInputs[L"before"] = L"session-handles";
+    auto compareHandles = [&](const wchar_t *input)
+    {
+        handleInputs[L"during"] = input;
+        handleInputs[L"after"] = input;
+        return sessionPlan(absent, present, present, ctrlAbsent, ctrlPresent, ctrlPresent);
+    };
+    const auto removal = compareHandles(L"session-empty");
+    check(removal.find(L"SessionHandleChange") != std::wstring::npos && removal.find(LR"("direction":"Removed")") != std::wstring::npos,
+          "investigation.complete-same-scope-empty-phase-observes-removal");
+    const auto unknownOwner = savePhase(L".unknown-owner", L"subject", false, true, true);
+    const auto uncertain = sessionPlan(unknownOwner, present, present, ctrlAbsent, ctrlPresent, ctrlPresent);
+    check(uncertain.find(L"MissingProcessInventory") != std::wstring::npos && uncertain.find(L"SessionHandleChange") == std::wstring::npos,
+          "investigation.unknown-process-coverage-withholds-handle-removal");
+    for (const auto &[input, reason] : {std::pair(L"session-partial", L"HandleInputIncomplete"),
+                                        std::pair(L"session-stale", L"HandleStopMismatch"),
+                                        std::pair(L"session-filter", L"HandleScopeMismatch")})
+    {
+        const auto output = compareHandles(input);
+        check(output.find(reason) != std::wstring::npos && output.find(L"SessionHandleChange") == std::wstring::npos,
+              "investigation.partial-stale-or-differently-filtered-handles-are-not-removals");
+    }
+    for (const auto &directory : createdSnapshots)
+    {
+        for (const auto *leaf : {L"processes.jsonl", L"modules.jsonl", L"manifest.json", L"checksums.json"})
+        {
+            DeleteFileW((directory + L"\\" + leaf).c_str());
+        }
+        RemoveDirectoryW(directory.c_str());
+    }
 }
 } // namespace knself

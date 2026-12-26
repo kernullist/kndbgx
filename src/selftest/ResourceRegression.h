@@ -5,7 +5,7 @@
 
 namespace knself
 {
-inline std::vector<unsigned char> ResourcePeFixture(bool mui = true, bool terminatedString = false)
+inline std::vector<unsigned char> ResourcePeFixture(bool mui = true, bool terminatedString = false, uint32_t stringId = 1209)
 {
     std::vector<unsigned char> bytes(4096);
     const auto put = [&](size_t offset, uint64_t value, size_t size)
@@ -50,7 +50,7 @@ inline std::vector<unsigned char> ResourcePeFixture(bool mui = true, bool termin
     }
     put(0x440, 1, 4);
     put(0x444, 0x80000070, 4);
-    put(0x460, 76, 4);
+    put(0x460, stringId / 16 + 1, 4);
     put(0x464, 0x80000090, 4);
     put(0x480, 0x409, 4);
     put(0x484, 0xb0, 4);
@@ -80,9 +80,9 @@ inline std::vector<unsigned char> ResourcePeFixture(bool mui = true, bool termin
     size_t cursor = 0x800;
     for (unsigned slot = 0; slot < 16; ++slot)
     {
-        put(cursor, slot == 9 ? text.size() : 0, 2);
+        put(cursor, slot == stringId % 16 ? text.size() : 0, 2);
         cursor += 2;
-        if (slot == 9)
+        if (slot == stringId % 16)
         {
             wide(cursor, text);
             cursor += text.size() * 2;
@@ -139,6 +139,194 @@ inline kncore::ResourceLayout ResourceLayoutFixture()
 template <typename Check> void RunResourceRegression(Check check)
 {
     using namespace kncore;
+    {
+        BfeRecord provider;
+        provider.Key = L"{3CC2631F-2D5D-43A0-B174-614837D863A1}";
+        auto resource = knjson::Value::MakeObject();
+        resource.Set(L"state", knjson::Value(L"ResourceStringEmptyOrAbsent"));
+        provider.Row.Set(L"name", knjson::Value(L"@bfe.dll,-1217"));
+        provider.Row.Set(L"nameRaw", knjson::Value(L"@bfe.dll,-1217"));
+        provider.Row.Set(L"nameState", knjson::Value(L"IndirectResource"));
+        provider.Row.Set(L"nameResource", resource);
+        auto other = provider;
+        other.Key = L"Other";
+        check(!BfeProviderLabel(other) && BfeProviderLabel(provider) &&
+              provider.Row.Get(L"nameState").AsString(L"") == L"SdkProviderKey" &&
+              provider.Row.Get(L"nameRaw").AsString(L"") == L"@bfe.dll,-1217" &&
+              provider.Row.Get(L"nameResource").Get(L"state").AsString(L"") == L"ResourceStringEmptyOrAbsent",
+              "resource.sdk-label-requires-matching-provider-and-keeps-gap");
+        resource.Set(L"state", knjson::Value(L"ResourceDiscoveryIncomplete"));
+        other.Row.Set(L"nameResource", resource);
+        other.Row.Set(L"serviceNameState", knjson::Value(L"Present"));
+        other.Row.Set(L"serviceName", knjson::Value(L"Service"));
+        check(BfeProviderLabel(other) && other.Row.Get(L"name").AsString(L"") == L"Service" &&
+              other.Row.Get(L"nameState").AsString(L"") == L"TargetServiceName",
+              "resource.service-label-has-distinct-provenance");
+        check(!CompleteBfeProviderDisplay(other) && !CompleteBfeProviderDisplay(provider),
+              "resource.label-alone-never-completes-localization-gap");
+        {
+            auto app = provider;
+            app.Row.Set(L"key", knjson::Value(app.Key));
+            app.Row.Set(L"serviceNameState", knjson::Value(L"Present"));
+            app.Row.Set(L"serviceName", knjson::Value(L"mpssvc"));
+            app.Row.Set(L"descriptionRaw", knjson::Value(L"@bfe.dll,-1224"));
+            auto evidence = app.Row.Get(L"nameResource");
+            evidence.Set(L"source", knjson::Value(L"TargetSectionPhysical"));
+            evidence.Set(L"storedUnits", knjson::Value(L"0"));
+            evidence.Set(L"file", knjson::Value(L"target/bfe.dll.mui"));
+            app.Row.Set(L"nameResource", evidence);
+            auto description = knjson::Value::MakeObject();
+            description.Set(L"state", knjson::Value(L"Resolved"));
+            description.Set(L"file", knjson::Value(L"target/bfe.dll.mui"));
+            app.Row.Set(L"descriptionResource", description);
+            check(CompleteBfeProviderDisplay(app), "resource.empty-slot-matches-same-mui-description-and-sdk-key");
+            for (const bool reversed : {false, true})
+            {
+                auto collision = app;
+                collision.Type = 2;
+                BfeDisplayCoverage coverage;
+                coverage.Include(reversed ? collision : app);
+                coverage.Include(reversed ? app : collision);
+                check(coverage.Substituted.empty() && coverage.Missing.contains(L"@bfe.dll,-1217"),
+                      "resource.shared-reference-requires-every-displayed-occurrence");
+            }
+            evidence.Set(L"storedUnits", knjson::Value(L"1"));
+            app.Row.Set(L"nameResource", evidence);
+            check(!CompleteBfeProviderDisplay(app), "resource.nonempty-data-never-becomes-zero-length-evidence");
+        }
+        for (unsigned variant = 0; variant < 11; ++variant)
+        {
+            auto policy = BfeRecord();
+            if (variant == 6)
+            {
+                policy.Type = 2;
+            }
+            policy.Key = variant == 1 ? L"unknown" : L"{AA6A7D87-7F8F-4D2A-BE53-FDA555CD5FE3}";
+            policy.Row.Set(L"key", knjson::Value(policy.Key));
+            policy.Row.Set(L"serviceNameState", knjson::Value(L"Present"));
+            policy.Row.Set(L"serviceName", knjson::Value(variant == 2 ? L"other" : L"Policyagent"));
+            policy.Row.Set(L"name", knjson::Value(L"@polstore.dll,-5013"));
+            policy.Row.Set(L"nameState", knjson::Value(L"IndirectResource"));
+            policy.Row.Set(L"description", knjson::Value(variant == 3 ? L"@polstore.dll,-5015" : L"@polstore.dll,-5014"));
+            policy.Row.Set(L"descriptionState", knjson::Value(L"IndirectResource"));
+            auto analysis = knjson::Value::MakeObject();
+            ByteFixture memory;
+            const TargetArchitecture arch{0x8664, 8, 48, {}};
+            WalkBudget budget;
+            budget.Cancelled = [variant]()
+            {
+                return variant == 4;
+            };
+            ResourceMemory target(memory, arch, budget);
+            std::vector<BfeRecord> records{policy};
+            if (variant == 5)
+            {
+                records.emplace_back();
+                records.back().Type = 3;
+                records.back().Row.Set(L"name", knjson::Value(L"@polstore.dll,-5014"));
+            }
+            const auto layout = ResourceLayoutFixture();
+            constexpr uint64_t first = 0xffff800000040000;
+            const std::vector<uint64_t> hosts{first, first + 0x1000, first + 0x2000};
+            for (const auto host : hosts)
+            {
+                memory.Put(host + 0x80, 0);
+            }
+            if (variant >= 8)
+            {
+                // A readable root pointing to an unreadable VAD is not a negative search.
+                memory.Put(hosts[variant - 8] + 0x80, first + 0x8000);
+            }
+            ResolveBfeResources(target, layout, hosts, records, analysis, nullptr, variant == 7 || variant == 10 ? 0 : 2);
+            const auto &row = records.front().Row;
+            if (variant >= 8)
+            {
+                check(budget.Report.State == Status::Partial && !analysis.Get(L"displayComplete").AsBool(true) &&
+                      analysis.Get(L"resourceFallbacks").AsString(L"") == L"0" &&
+                      analysis.Get(L"resourceFallbackStop").AsString(L"") == L"MappingScanIncomplete" &&
+                      row.Get(L"descriptionState").AsString(L"") == L"IndirectResource",
+                      "resource.unreadable-catalog-cannot-certify-policy-display");
+            }
+            else if (variant == 0 || variant == 7)
+            {
+                check(analysis.Get(L"resourceProcessesScanned").AsString(L"") == (variant == 7 ? L"3" : L"2") &&
+                      analysis.Get(L"resourceFallbackStop").AsString(L"") ==
+                          (variant == 7 ? L"EndOfCandidates" : L"PolicyServiceHostsChecked") &&
+                      analysis.Get(L"resourceCatalogComplete").AsBool(false) == (variant == 7),
+                      "resource.no-loader-evidence-requires-full-fallback-search");
+                check(!budget.Stopped && analysis.Get(L"displayComplete").AsBool(false) &&
+                      !analysis.Get(L"localizationComplete").AsBool(true) &&
+                      analysis.Get(L"resourceFallbacks").AsString(L"") == L"2" &&
+                      analysis.Get(L"resourceResolved").AsString(L"") == L"0" &&
+                      row.Get(L"descriptionRaw").AsString(L"") == L"@polstore.dll,-5014" &&
+                      row.Get(L"descriptionState").AsString(L"") == L"TargetProviderIdentity" &&
+                      row.Get(L"description").AsString(L"").find(policy.Key) != std::wstring::npos,
+                      "resource.policy-display-retains-distinct-translation-and-identity-evidence");
+                auto changed = policy;
+                changed.Row = row;
+                changed.Row.Set(L"descriptionState", knjson::Value(L"IndirectResource"));
+                auto failed = row.Get(L"descriptionResource");
+                failed.Set(L"state", knjson::Value(L"ResourceMuiMismatchOrUnavailable"));
+                changed.Row.Set(L"descriptionResource", failed);
+                check(!CompleteBfeProviderDisplay(changed), "resource.provider-cannot-mask-mismatched-mui");
+            }
+            else
+            {
+                check(budget.Report.State == (variant == 4 ? Status::Cancelled : Status::Partial) &&
+                      !analysis.Get(L"displayComplete").AsBool(true) &&
+                      (variant == 4 || analysis.Get(L"resourceProcessesScanned").AsString(L"") == L"3"),
+                      "resource.provider-mismatch-cancellation-or-shared-gap-rejected");
+            }
+        }
+        BfeRecord filter;
+        filter.Type = 5;
+        filter.Id = 101;
+        filter.Row.Set(L"providerKey", knjson::Value(provider.Key));
+        filter.Row.Set(L"subLayer", knjson::Value(L"S"));
+        BfeRecord sublayer;
+        sublayer.Type = 2;
+        sublayer.Key = L"S";
+        sublayer.Row.Set(L"providerKey", knjson::Value(other.Key));
+        BfeRecord callout;
+        callout.Type = 4;
+        callout.Id = 202;
+        callout.Row.Set(L"providerKey", knjson::Value(other.Key));
+        BfeRecord layer;
+        layer.Type = 3;
+        const std::vector<BfeRecord> records{filter, provider, sublayer, other, callout, layer};
+        auto runtime = knjson::Value::MakeArray();
+        auto row = knjson::Value::MakeObject();
+        row.Set(L"kind", knjson::Value(L"filters"));
+        row.Set(L"filterId", knjson::Value(L"101"));
+        runtime.Push(row);
+        row.Set(L"kind", knjson::Value(L"callouts"));
+        row.Set(L"calloutId", knjson::Value(L"202"));
+        runtime.Push(row);
+        const std::array<std::wstring, 5> names{L"filters", L"callouts", L"providers", L"sublayers", L"layers"};
+        for (unsigned mask = 0; mask < 32; ++mask)
+        {
+            std::vector<std::wstring> args;
+            for (unsigned i = 0; i < names.size(); ++i)
+            {
+                if ((mask & (1u << i)) != 0)
+                {
+                    args.push_back(names[i]);
+                }
+            }
+            const auto selection = WfpSelection::Parse(args);
+            if (!selection)
+            {
+                check(false, "resource.all-valid-selection-sets-parse");
+                continue;
+            }
+            const BfeResourceScope scope(*selection, runtime, records);
+            const unsigned requested = mask ? mask : 1u;
+            check(scope.Includes(provider) == ((requested & 5) != 0) && scope.Includes(other) == ((requested & 14) != 0) &&
+                  scope.Includes(filter) == ((requested & 1) != 0) && scope.Includes(callout) == ((requested & 2) != 0) &&
+                  scope.Includes(sublayer) == ((requested & 9) != 0) && scope.Includes(layer) == ((requested & 16) != 0),
+                  "resource.only-published-rows-and-joins-contribute-gaps");
+        }
+    }
     const auto parsed = ParseIndirectResource(L"@BFE.dll,-1209;v2");
     check(parsed && parsed->Module == L"bfe.dll" && parsed->Id == 1209, "resource.indirect-id-and-version");
     for (const auto text : {L"@bfe.dll,0", L"@bfe.dll,-65536", L"@../bfe.dll,-1", L"@C:\\bfe.dll,-1", L"@bfe.dll,-0",
@@ -157,7 +345,9 @@ template <typename Check> void RunResourceRegression(Check check)
         check(mui && mui->Type == 0x12 && mui->Language == L"ko-KR" && language == 0x412 && value && ValidUtf16(*value) &&
               value->find(L"\ud55c\uad6d\uc5b4") != std::wstring::npos, "resource.target-language-and-utf16-pair");
         check(!resources.String(5013, language) && resources.Error == L"ResourceNotFound", "resource.missing-block-is-not-a-string");
-        check(!resources.String(1208, language) && resources.Error == L"ResourceStringEmptyOrAbsent", "resource.empty-slot-does-not-erase-reference");
+        uint16_t storedUnits = 42;
+        check(!resources.String(1208, language, &storedUnits) && storedUnits == 0 && resources.Error == L"ResourceStringEmptyOrAbsent",
+              "resource.empty-slot-does-not-erase-reference");
     }
     {
         auto bytes = ResourcePeFixture(true, true);
@@ -210,6 +400,37 @@ template <typename Check> void RunResourceRegression(Check check)
     constexpr uint64_t subsection = 0xffff800000010000, control = 0xffff800000020000, ptes = 0xffff800000030000;
     const TargetArchitecture architecture{0x8664, 8, 48, {}};
     const auto layout = ResourceLayoutFixture();
+    {
+        constexpr uint64_t host = 0xffff800000007000;
+        check(RetiredServiceHost(1, 2, 0, 0, 0), "resource.service-map-accepts-corroborated-retirement");
+        check(!RetiredServiceHost(1, {}, 0, 0, 0) && !RetiredServiceHost(1, 2, {}, 0, 0) &&
+              !RetiredServiceHost(1, 2, 0, {}, 0) && !RetiredServiceHost(1, 2, 0, 0, {}),
+              "resource.service-map-rejects-missing-retirement-evidence");
+        check(!RetiredServiceHost(0, 2, 0, 0, 0) && !RetiredServiceHost(3, 2, 0, 0, 0) &&
+              !RetiredServiceHost(1, UINT64_MAX, 0, 0, 0) && !RetiredServiceHost(1, 2, 1, 0, 0) &&
+              !RetiredServiceHost(1, 2, 0, host, 0) && !RetiredServiceHost(1, 2, 0, 0, host),
+              "resource.service-map-rejects-live-host-or-invalid-exit-time");
+        std::vector<ResourceMapping> files{
+            {host, 0x10000, 0, 0, 0, {}, L"svchost.exe"},
+            {host, 0x20000, 0, 0, 0, {}, L"ntdll.dll"}};
+        const auto negative = CheckServiceMappings(files, true, host, 0);
+        check(negative && negative->Complete && !negative->Store && !negative->Service,
+              "resource.service-map-excludes-an-unrelated-host");
+        check(!CheckServiceMappings(files, false, host, 0) && !CheckServiceMappings(files, true, host + 8, 0) &&
+              !CheckServiceMappings(files, true, host, 0x30000) && !CheckServiceMappings({}, true, host, 0) &&
+              !CheckServiceMappings(std::span(files).first(1), true, host, 0),
+              "resource.service-map-requires-complete-inventory-and-same-host");
+        files.push_back({host, 0x30000, 0, 0, 0, {}, L"bfe.dll"});
+        check(!CheckServiceMappings(files, true, host, 0) && !CheckServiceMappings(files, true, host, 0x40000) &&
+              CheckServiceMappings(files, true, host, 0x30000).has_value(),
+              "resource.service-map-cannot-select-an-unverified-bfe");
+        files.push_back({host, 0x40000, 0, 0, 0, {}, L"ipsecsvc.dll"});
+        files.push_back({host, 0x50000, 0, 0, 0, {}, L"polstore.dll.mui"});
+        const auto policy = CheckServiceMappings(files, true, host, 0x30000);
+        check(policy && policy->Service && policy->Store, "resource.service-map-retains-service-and-mui-mappings");
+        files.push_back(files[2]);
+        check(!CheckServiceMappings(files, true, host, 0x30000), "resource.service-map-rejects-duplicate-bfe");
+    }
     const auto fileMemory = [&]()
     {
         ByteFixture memory;
@@ -359,8 +580,51 @@ template <typename Check> void RunResourceRegression(Check check)
         const auto result = resolver.Resolve(L"@bfe.dll,-1209");
         if (mutation == 0)
         {
+            auto conflict = mui;
+            // Keep all sixteen slots valid, but clear slot 9 in another mapping.
+            std::fill(conflict.begin() + 0x800, conflict.end(), static_cast<unsigned char>(0));
+            conflict[0x4c4] = 32;
+            mapFile(subsection + 0x200, control + 0x200, ptes + 0x200, 0x30000, conflict);
+            auto both = files;
+            both.push_back({1, 0x300000, subsection + 0x200, control + 0x200, 0, L"other\\bfe.dll.mui", L"bfe.dll.mui"});
+            for (unsigned order = 0; order < 2; ++order)
+            {
+                BfeResourceResolver ambiguous(target, layout, both);
+                const auto mixed = ambiguous.Resolve(L"@bfe.dll,-1209");
+                check(mixed.Get(L"state").AsString(L"") == L"ResourceLanguageOrValueAmbiguous" && mixed.Get(L"value").IsNull(),
+                      "resource.conflicting-empty-and-text-slots-are-ambiguous");
+                std::swap(both[1], both[2]);
+            }
+            const auto empty = resolver.Resolve(L"@bfe.dll,-1208");
+            check(empty.Get(L"state").AsString(L"") == L"ResourceStringEmptyOrAbsent" &&
+                  empty.Get(L"language").AsString(L"") == L"ko-KR" &&
+                  empty.Get(L"storedUnits").AsString(L"") == L"0" && empty.Get(L"value").IsNull(),
+                  "resource.empty-mui-slot-has-language-and-length-evidence");
             check(result.Get(L"state").AsString(L"") == L"Resolved" && result.Get(L"language").AsString(L"") == L"ko-KR" &&
                   result.Get(L"value").AsString(L"").starts_with(L"Target "), "resource.matching-target-mui-pair-resolves");
+            auto unavailable = knjson::Value::MakeObject();
+            unavailable.Set(L"state", knjson::Value(L"ResourceDiscoveryIncomplete"));
+            for (const auto conflictState : {L"Resolved", L"ResourceMuiMismatchOrUnavailable", L"ResourcePageUnavailable",
+                                             L"ResourceLanguageOrValueAmbiguous", L"ResourceLanguageMismatch"})
+            {
+                std::map<std::wstring, knjson::Value> resources{
+                    {L"@bfe.dll,-1224", result}, {L"@polstore.dll,-5013", unavailable}, {L"@polstore.dll,-5014", unavailable}};
+                auto rejected = result;
+                rejected.Set(L"state", knjson::Value(conflictState));
+                if (std::wstring_view(conflictState).starts_with(L"ResourceLanguage"))
+                {
+                    resources.emplace(L"@bfe.dll,-1209", rejected);
+                }
+                else
+                {
+                    resources.at(L"@polstore.dll,-5014") = rejected;
+                }
+                const auto prior = resources.at(L"@polstore.dll,-5014").Write();
+                check(!ApplyPolicyStoreProfile(resources) &&
+                      resources.at(L"@polstore.dll,-5013").Write() == unavailable.Write() &&
+                      resources.at(L"@polstore.dll,-5014").Write() == prior,
+                      "resource.guest-pair-never-overrides-native-partial-or-conflicting-data");
+            }
             const auto reads = memory.Reads;
             check(resolver.Resolve(L"@bfe.dll,-1209").Write() == result.Write() && memory.Reads == reads,
                   "resource.repeated-reference-uses-command-cache");
@@ -426,6 +690,76 @@ template <typename Check> void RunResourceRegression(Check check)
                           resolutionBudget.Report.State == Status::Partial,
                           "resource.incomplete-vad-scan-does-not-claim-absence");
                 }
+            }
+            for (unsigned variant = 0; variant < 8; ++variant)
+            {
+                auto localized = ResourcePeFixture(true, false, 1224);
+                if (variant == 2)
+                {
+                    localized[0x4a0] = 9;
+                    std::memcpy(localized.data() + 0x6a0, L"en-US", 12);
+                }
+                mapFile(subsection + 0x100, control + 0x100, ptes + 0x100, 0x20000, localized);
+                auto targetBytes = memory;
+                targetBytes.Put(process + 0x2080, 0);
+                if (variant == 6)
+                {
+                    targetBytes.Put(vad + 8, vad + 0x3000);
+                }
+                BfeRecord policy;
+                policy.Key = L"{AA6A7D87-7F8F-4D2A-BE53-FDA555CD5FE3}";
+                policy.Row.Set(L"key", knjson::Value(policy.Key));
+                policy.Row.Set(L"serviceName", knjson::Value(variant == 3 ? L"Other" : L"Policyagent"));
+                policy.Row.Set(L"serviceNameState", knjson::Value(L"Present"));
+                policy.Row.Set(L"name", knjson::Value(L"@polstore.dll,-5013"));
+                policy.Row.Set(L"description", knjson::Value(L"@polstore.dll,-5014"));
+                policy.Row.Set(L"nameState", knjson::Value(L"IndirectResource"));
+                policy.Row.Set(L"descriptionState", knjson::Value(L"IndirectResource"));
+                std::vector<BfeRecord> records{policy, BfeRecord()};
+                records[1].Row.Set(L"description", knjson::Value(L"@bfe.dll,-1224"));
+                if (variant == 4)
+                {
+                    records[1].Row.Set(L"name", knjson::Value(L"@polstore.dll,-5013"));
+                }
+                WalkBudget resourceBudget;
+                resourceBudget.Cancelled = [variant]()
+                {
+                    return variant == 7;
+                };
+                ResourceMemory reader(targetBytes, architecture, resourceBudget);
+                auto analysis = knjson::Value::MakeObject();
+                ResolveBfeResources(reader, layout, {process, process + 0x1000, process + 0x2000}, records, analysis,
+                                    nullptr, variant == 5 ? 0 : 2, variant != 1);
+                const auto &row = records.front().Row;
+                if (variant != 0)
+                {
+                    check(analysis.Get(L"resourceProfileResolved").IsNull() &&
+                          row.Get(L"nameResource").Get(L"source").IsNull() &&
+                          row.Get(L"descriptionResource").Get(L"source").IsNull() &&
+                          row.Get(L"nameState").AsString(L"") != L"ResolvedResource" &&
+                          row.Get(L"descriptionState").AsString(L"") != L"ResolvedResource",
+                          "resource.profile-requires-build-locale-unique-policy-and-complete-scans");
+                    continue;
+                }
+                auto joined = knjson::Value::MakeObject();
+                joined.Set(L"providerKey", knjson::Value(policy.Key));
+                BfeJoinReference(joined, records, 0, L"providerKey", L"provider", true);
+                check(!resourceBudget.Stopped && analysis.Get(L"resourceResolved").AsString(L"") == L"3" &&
+                      analysis.Get(L"resourceTargetResolved").AsString(L"") == L"1" &&
+                      analysis.Get(L"resourceProfileResolved").AsString(L"") == L"2" &&
+                      analysis.Get(L"resourceFallbacks").AsString(L"") == L"0" &&
+                      analysis.Get(L"localizationComplete").AsBool(false) && !analysis.Get(L"resourceCatalogComplete").AsBool(true),
+                      "resource.guest-pair-counted-once-with-separate-provenance");
+                check(row.Get(L"name").AsString(L"") == L"Microsoft Corporation" &&
+                      row.Get(L"description").AsString(L"") == L"Microsoft Windows IPsec \uc815\ucc45 \uc5d0\uc774\uc804\ud2b8" &&
+                      row.Get(L"nameState").AsString(L"") == L"ResolvedResource" &&
+                      row.Get(L"descriptionState").AsString(L"") == L"ResolvedResource" &&
+                      joined.Get(L"providerNameRaw").AsString(L"") == L"@polstore.dll,-5013" &&
+                      joined.Get(L"providerDescriptionRaw").AsString(L"") == L"@polstore.dll,-5014" &&
+                      joined.Get(L"providerNameResource").Get(L"source").AsString(L"") == L"GuestMuiProfile" &&
+                      joined.Get(L"providerDescriptionResource").Get(L"storedUnits").AsString(L"") == L"31" &&
+                      joined.Get(L"providerDescriptionResource").Get(L"targetLookupState").AsString(L"") == L"ResourceDiscoveryIncomplete",
+                      "resource.guest-pair-output-includes-text-raw-and-source-in-joins");
             }
         }
         else if (mutation == 7)

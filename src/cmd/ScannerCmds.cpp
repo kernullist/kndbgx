@@ -3,6 +3,7 @@
 // MSR/control-register audit and address inspection.
 
 #include "CollectorSupport.h"
+#include "../core/QueueRead.h"
 #include "../core/ServiceTable.h"
 #include "../core/Win32kDispatch.h"
 #include "../util/SnapshotStore.h"
@@ -181,6 +182,14 @@ void ScanSsdt(Ctx &ctx)
         expected = 490;
         profile = kncore::KernelSymbolProfile28000Id;
     }
+    else if (identity && kncore::build3501::Nt(*identity) && table && limitAddress &&
+             *table == identity->Base + 0xe26e0 && *limitAddress == identity->Base + 0xe2e88 &&
+             !tableType && !limitType && layout.PublicOnlySymbol(L"nt", L"KiServiceTable") &&
+             layout.PublicOnlySymbol(L"nt", L"KiServiceLimit"))
+    {
+        expected = 490;
+        profile = kncore::build3501::Kernel;
+    }
     uint32_t limit = 0;
     const bool nativeReady = expected && table && limitAddress && architecture.KernelPointer(*table) &&
         setup.ReadExact(kncore::AddressSpace::Virtual, *limitAddress, &limit) && limit == *expected &&
@@ -200,7 +209,9 @@ void ScanSsdt(Ctx &ctx)
             (array ? shape->Kind == kncore::FieldKind::Array && shape->ElementSize == 4u : shape->Kind == kncore::FieldKind::Unsigned)
             : layout.PublicOnlySymbol(L"win32k", name);
     };
-    if (nativeReady && identity && shadowAddress && guiTable && guiLimitAddress && guiIdentity &&
+    const bool native3501 = identity && kncore::build3501::Nt(*identity);
+    const bool gui3501 = guiIdentity && kncore::build3501::Win32k(*guiIdentity);
+    if (native3501 == gui3501 && nativeReady && identity && shadowAddress && guiTable && guiLimitAddress && guiIdentity &&
         layout.VerifyProfile(kncore::KernelLayoutFamily::ShadowService) && layout.VerifyProfile(kncore::KernelLayoutFamily::Win32kService) &&
         publicOrShape(L"W32pServiceTable", 1497 * 4, true) && publicOrShape(L"W32pServiceLimit", 4, false) &&
         setup.ReadExact(kncore::AddressSpace::Virtual, *guiLimitAddress, &guiLimit) && guiLimit == 1497)
@@ -208,29 +219,32 @@ void ScanSsdt(Ctx &ctx)
         nativeDescriptor = kncore::ReadServiceDescriptor(setup, *shadowAddress);
         guiDescriptor = kncore::ReadServiceDescriptor(setup, *shadowAddress + 32);
         shadowReady = nativeDescriptor && guiDescriptor &&
-            kncore::ServiceDescriptorMatches(*nativeDescriptor, *table, limit, identity->Base + 0xe823c) &&
-            kncore::ServiceDescriptorMatches(*guiDescriptor, *guiTable, guiLimit, guiIdentity->Base + 0xa2d48);
+            kncore::ServiceDescriptorMatches(*nativeDescriptor, *table, limit, identity->Base + (native3501 ? 0xe2e8c : 0xe823c)) &&
+            kncore::ServiceDescriptorMatches(*guiDescriptor, *guiTable, guiLimit, guiIdentity->Base + (gui3501 ? 0xa0d48 : 0xa2d48));
     }
     const bool dispatchReady = shadowReady && layout.VerifyProfile(kncore::KernelLayoutFamily::Win32kDispatch);
+    const uint32_t filterTableRva = gui3501 ? 0xa1330 : 0xa3330;
+    const uint32_t filterLimitRva = gui3501 ? 0xa3074 : 0xa5074;
+    const uint32_t filterArgumentRva = gui3501 ? 0xa3078 : 0xa5078;
     const auto filterAddress = layout.Address(L"nt", L"KeServiceDescriptorTableFilter");
     std::optional<kncore::ServiceDescriptor> filterNative, filterGui;
     uint32_t filterLimit = 0;
     bool filterReady = false;
     if (dispatchReady && filterAddress && layout.VerifyProfile(kncore::KernelLayoutFamily::FilteredService) &&
         publicOrShape(L"W32pServiceTableFilter", 1497 * 4, true) && publicOrShape(L"W32pServiceLimitFilter", 4, false) &&
-        setup.ReadExact(kncore::AddressSpace::Virtual, guiIdentity->Base + 0xa5074, &filterLimit) && filterLimit == 1497)
+        setup.ReadExact(kncore::AddressSpace::Virtual, guiIdentity->Base + filterLimitRva, &filterLimit) && filterLimit == 1497)
     {
         filterNative = kncore::ReadServiceDescriptor(setup, *filterAddress);
         filterGui = kncore::ReadServiceDescriptor(setup, *filterAddress + 32);
         filterReady = filterNative && filterGui && *filterNative == *nativeDescriptor &&
-            kncore::ServiceDescriptorMatches(*filterGui, guiIdentity->Base + 0xa3330, filterLimit, guiIdentity->Base + 0xa5078);
+            kncore::ServiceDescriptorMatches(*filterGui, guiIdentity->Base + filterTableRva, filterLimit, guiIdentity->Base + filterArgumentRva);
     }
     if (!budget.CanRead())
     {
         FinishCollection(ctx, budget);
         return;
     }
-    if (dispatchReady)
+    if (dispatchReady || (native3501 && nativeReady))
     {
         budget.StartTraversal(std::chrono::steady_clock::now(), std::chrono::seconds(120));
     }
@@ -248,7 +262,8 @@ void ScanSsdt(Ctx &ctx)
     };
     if (!nativeReady)
     {
-        UnknownScope(ctx, budget, L"NativeSSDT", L"Verified table extent/limit profile unavailable or differs from target");
+        UnknownScope(ctx, budget, L"NativeSSDT", L"Verified table extent/limit profile unavailable or differs from target",
+                     L"NativeServiceExtentUnverified");
     }
     else
     {
@@ -268,13 +283,13 @@ void ScanSsdt(Ctx &ctx)
                 [&](const knjson::Value &row)
                 {
                     EmitRow(ctx, budget, row);
-                });
+                }, gui3501);
             budget.Report.Analysis.Set(L"dispatchTargetReads", knjson::Value(std::to_wstring(measured.Requests)));
             budget.Report.Analysis.Set(L"dispatchRequestedBytes", knjson::Value(std::to_wstring(measured.Bytes)));
         }
         else
         {
-            collect(*guiTable, guiLimit, L"ShadowSSDT", 0x1000, kncore::Win32kServiceProfileId);
+            collect(*guiTable, guiLimit, L"ShadowSSDT", 0x1000, gui3501 ? kncore::build3501::Gui : kncore::Win32kServiceProfileId);
             if (!budget.Stopped)
             {
                 UnknownScope(ctx, budget, L"Win32kSessionDispatch", L"Reviewed session dispatch profile unavailable; entry thunks retained");
@@ -287,7 +302,8 @@ void ScanSsdt(Ctx &ctx)
     }
     else if (!budget.Stopped)
     {
-        UnknownScope(ctx, budget, L"ShadowSSDT", L"Matched NT/win32k code, descriptor, table extent or mapping unavailable");
+        UnknownScope(ctx, budget, L"ShadowSSDT", L"Matched NT/win32k code, descriptor, table extent or mapping unavailable",
+                     L"ShadowServiceLayoutUnverified");
     }
     if (filterReady)
     {
@@ -295,11 +311,12 @@ void ScanSsdt(Ctx &ctx)
         {
             kncore::RecheckServiceDescriptor(ctx.Session, *filterAddress + 32, *filterGui, budget);
         }
-        kncore::RecheckServiceLimit(ctx.Session, guiIdentity->Base + 0xa5074, filterLimit, budget, L"FilteredServiceLimitChanged");
+        kncore::RecheckServiceLimit(ctx.Session, guiIdentity->Base + filterLimitRva, filterLimit, budget, L"FilteredServiceLimitChanged");
     }
     else if (!budget.Stopped)
     {
-        UnknownScope(ctx, budget, L"FilteredShadowSSDT", L"Matched filtered descriptor, table or code profile unavailable");
+        UnknownScope(ctx, budget, L"FilteredShadowSSDT", L"Matched filtered descriptor, table or code profile unavailable",
+                     L"FilteredServiceLayoutUnverified");
     }
     for (const auto &[address, expectedLimit] : {std::pair(nativeReady ? limitAddress : std::nullopt, limit),
                                                std::pair(shadowReady ? guiLimitAddress : std::nullopt, guiLimit)})
@@ -353,7 +370,11 @@ void ScanIdt(Ctx &ctx)
     ULONG64 firstPrcb = 0;
     const bool firstPrcbKnown = !ctx.Session.Cancelled() && ctx.Session.ReadProcessorBlock(0, &firstPrcb) &&
                                 architecture.KernelPointer(firstPrcb);
-    budget.StartTraversal();
+    kncore::QueueReadMeter gateReads(ctx.Session);
+    const bool stable = budget.Report.Consistency == L"stopped" || budget.Report.Consistency == L"dump";
+    kncore::QueueReadCache table(gateReads, budget, architecture, stable);
+    const auto started = std::chrono::steady_clock::now();
+    kncore::StartIdtTraversal(budget, stable, started);
     for (ULONG cpu = 0; cpu < count && CheckCollection(ctx, budget); ++cpu)
     {
         ULONG64 prcb = firstPrcb;
@@ -361,7 +382,7 @@ void ScanIdt(Ctx &ctx)
             ctx.Session.ReadProcessorBlock(cpu, &prcb) && architecture.KernelPointer(prcb);
         if (!prcbKnown)
         {
-            UnknownScope(ctx, budget, L"IDT CPU " + std::to_wstring(cpu), L"PRCB unavailable");
+            UnknownScope(ctx, budget, L"IDT CPU " + std::to_wstring(cpu), L"PRCB unavailable", L"ProcessorBlockUnavailable");
             continue;
         }
         const auto base = kncore::ReadField(ctx.Session, prcb, baseField);
@@ -370,16 +391,21 @@ void ScanIdt(Ctx &ctx)
             !kncore::ValidRange(*base, *limit + 1))
         {
             UnknownScope(ctx, budget, L"IDT CPU " + std::to_wstring(cpu),
-                         L"Saved descriptor unavailable or invalid");
+                         L"Saved descriptor unavailable or invalid", L"IdtDescriptorUnavailable");
             continue;
         }
         const uint64_t gates = (*limit + 1) / 16;
         budget.Report.Collected.Expected += gates;
+        table.Prepare(kncore::QueueReadCache::Heads, *base, static_cast<size_t>(*limit + 1));
         for (uint64_t vector = 0; vector < gates && CheckCollection(ctx, budget); ++vector)
         {
             ++budget.Report.Collected.Visited;
             const uint64_t slot = *base + vector * 16;
-            const auto read = ctx.Session.Read(kncore::AddressSpace::Virtual, slot, 16);
+            const auto read = table.Read(kncore::AddressSpace::Virtual, slot, 16);
+            if (budget.Stopped)
+            {
+                break;
+            }
             if (!kncore::ValidRange(*base, (vector + 1) * 16) || !kncore::ExactBytes(read, 16))
             {
                 ++budget.Report.Collected.Unreadable;
@@ -405,6 +431,13 @@ void ScanIdt(Ctx &ctx)
             EmitRow(ctx, budget, row);
         }
     }
+    budget.Report.Analysis = knjson::Value::MakeObject();
+    budget.Report.Analysis.Set(L"gateReadRequests", knjson::Value(std::to_wstring(gateReads.Requests)));
+    budget.Report.Analysis.Set(L"gateCacheHits", knjson::Value(std::to_wstring(table.CacheHits)));
+    budget.Report.Analysis.Set(L"gateReadMilliseconds", knjson::Value(std::to_wstring(
+        std::chrono::duration_cast<std::chrono::milliseconds>(gateReads.Elapsed).count())));
+    budget.Report.Analysis.Set(L"traversalMilliseconds", knjson::Value(std::to_wstring(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count())));
     budget.Report.Limitations.Push(knjson::Value(L"Descriptors come from each CPU's PDB-verified saved processor state without switching "
                                                  L"the debugger CPU. Saved state may lag a running local target; this does not establish system-wide integrity."));
     FinishCollection(ctx, budget);

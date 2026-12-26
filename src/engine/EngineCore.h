@@ -115,6 +115,7 @@ class DbgSession : public kncore::TargetReader
     bool ReadMsrValue(ULONG index, ULONG64 *value);
     bool ReadProcessorBlock(ULONG processor, ULONG64 *value);
     kncore::ReadResult Read(kncore::AddressSpace space, uint64_t address, size_t length) override;
+    kncore::ReadResult ReadProbe(uint64_t address);
     knjson::Value MemoryCaptureInfo();
 
     bool Cancelled() const;
@@ -134,7 +135,8 @@ class DbgSession : public kncore::TargetReader
     IDebugSystemObjects4 *SystemObjects() const;
 
   private:
-    kncore::TransferResult TransferMemory(kncore::AddressSpace space, bool write, ULONG64 address, void *buffer, ULONG length);
+    kncore::TransferResult TransferMemory(kncore::AddressSpace space, bool write, ULONG64 address, void *buffer, ULONG length,
+                                         bool uncached = false);
     friend class ScopedIoLock;
     friend class kncmd::MutationAdapter;
     void LockIo();

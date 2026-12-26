@@ -12,6 +12,57 @@ namespace knself
 template <typename Check> void RunPresentationRegression(Check check)
 {
     using namespace kncore;
+    check(!AllowDeferredSymbol(L"!driver", L"driverInit") && !AllowDeferredSymbol(L"!minifilter", L"routine") &&
+              !AllowDeferredSymbol(L"lm", L"base") && AllowDeferredSymbol(L"db", L"address") &&
+              !AllowDeferredSymbol(L"!callbacks", L"preRoutine") && !AllowDeferredSymbol(L"!hal", L"routine") &&
+              !AllowDeferredSymbol(L"!ssdt", L"routine") && !AllowDeferredSymbol(L"!wfp", L"classifyRoutine") &&
+              AllowDeferredSymbol(L"!nmi", L"routine"),
+          "presentation.inventory-does-not-load-deferred-symbols-for-every-module");
+    {
+        Result inventory;
+        inventory.Analysis = knjson::Value::MakeObject();
+        inventory.Analysis.Set(L"existing", knjson::Value(true));
+        inventory.Collected.Complete = true;
+        inventory.Collected.StopReason = L"EndOfModuleInventory";
+        FinishModuleInventory(inventory, 3, 0);
+        check(inventory.Analysis.Get(L"existing").AsBool(false), "presentation.identity-counts-preserve-existing-analysis");
+        check(inventory.CommandId == L"lm" && inventory.State == Status::Partial && inventory.Collected.Unknown == 3 &&
+                  !inventory.Collected.Complete && inventory.Collected.StopReason == L"ModuleIdentityUnavailable",
+              "presentation.missing-module-identities-are-not-a-completed-inventory");
+        Result timed;
+        FinishModuleInventory(timed, 1, 2);
+        check(timed.Collected.StopReason == L"ModuleIdentityBudget" && timed.Collected.Unknown == 3 &&
+                  timed.Analysis.Get(L"skippedIdentities").AsString(L"") == L"2",
+              "presentation.identity-timeout-distinct-from-unavailable-symbols");
+        Result failed;
+        failed.State = Status::EngineError;
+        failed.Collected.StopReason = L"ModuleParametersUnavailable";
+        FinishModuleInventory(failed, 1, 0);
+        check(failed.State == Status::EngineError && failed.Collected.StopReason == L"ModuleParametersUnavailable",
+              "presentation.identity-gaps-do-not-downgrade-engine-errors");
+        Snapshot snapshot;
+        Result saved;
+        saved.Collected.Complete = true;
+        snapshot.Collections.emplace(L"processes", saved.ToJson());
+        SummarizeSnapshot(saved, snapshot, true);
+        check(saved.State == Status::Success && saved.Collected.Complete, "presentation.complete-snapshot-keeps-success");
+        Result inconsistent = saved;
+        inconsistent.Collected.Unknown = 1;
+        check(!CompleteSnapshotCollection(inconsistent.ToJson()), "presentation.unknown-entries-override-complete-flag");
+        inconsistent.Collected.Unknown = 0;
+        inconsistent.Collected.Unreadable = 1;
+        check(!CompleteSnapshotCollection(inconsistent.ToJson()), "presentation.unreadable-entries-override-complete-flag");
+        snapshot.Collections.emplace(L"modules", inventory.ToJson());
+        SummarizeSnapshot(saved, snapshot, true);
+        const auto &gaps = saved.Analysis.Get(L"incompleteCollectors").Items();
+        check(saved.State == Status::Partial && !saved.Collected.Complete && gaps.size() == 1 &&
+                  gaps[0].Get(L"reason").AsString(L"") == L"ModuleIdentityUnavailable",
+              "presentation.snapshot-exposes-only-incomplete-collectors");
+        Result moved;
+        SummarizeSnapshot(moved, snapshot, false);
+        check(moved.State == Status::StaleContext && moved.Collected.StopReason == L"SnapshotContextChanged",
+              "presentation.context-change-outranks-snapshot-gaps");
+    }
     check(!SymbolNameCanBind(L"nt!HalpPciMmConfigWriteHandlers <PERF> (nt+0x0)") &&
               SymbolNameCanBind(L"nt!KeBugCheckEx") && !SymbolNameCanBind(L"nt!") && !SymbolNameCanBind(L"unqualified"),
           "presentation.synthetic-perf-text-is-not-a-qualified-symbol-name");
@@ -72,7 +123,9 @@ template <typename Check> void RunPresentationRegression(Check check)
     auto gap = knjson::Value::MakeObject();
     gap.Set(L"kind", knjson::Value(L"CoverageGap"));
     gap.Set(L"reason", knjson::Value(L"No matched layout"));
+    gap.Set(L"unavailableReason", knjson::Value(L"HalTableTypeUnavailable"));
     result.Rows.Push(gap);
+    check(IncompleteWalkReason(result) == L"HalTableTypeUnavailable", "presentation.typed-gap-before-partition");
     SeparateResultDiagnostics(result);
     check(result.Rows.Items().size() == 1 && result.Analysis.Get(L"diagnostics").Items().size() == 1 &&
               result.State == Status::Partial && result.Collected.Unknown == 3,

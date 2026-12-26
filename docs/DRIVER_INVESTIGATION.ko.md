@@ -49,6 +49,8 @@ Windows Event Log의 파일 조회로 명시적으로 선택된 EVTX만 읽는�
 
 각 행에 원본 레코드, 대상 주소, 소유 모듈, 근거의 수집원을 보여 준다. 같은 모듈 목록에서 파생된 ‘소유자 미상’ 두 건은 독립 근거가 아니다. 실제 루틴 참조는 별도 관측이지만 호출 이력이 아니다. 알려진 모듈 범위와 겹침, 심볼·페이지 부재도 같은 화면에 남긴다. `src/core/ResultAction.h`와 `ResultAddress.h`를 통한 Memory/Disassembly 이동은 현재 대상·캡처가 맞을 때만 허용한다. 저장 캡처를 다른 라이브 대상 주소로 열지 않는다.
 
+다른 정지 시점의 결과 ID를 직접 지정하면 `SourceCaptureMismatch`가 남는다. 수집 도중 대상이 바뀐 결과와 이전 분석 보고서는 근거에서 제외한다. 드라이버 타임라인·세션 비교·IDA 요약은 원본 결과의 주소를 표시하더라도 현재 디버거의 메모리로 연결하지 않는다.
+
 ## 4. 게임 세션 전후 비교
 
 조사 세션과 정상 세션 각각에 시작 전·실행 중·종료 후 스냅샷을 배정하고 Windows 빌드, 게임 버전, 안티치트 버전 및 게임 프로세스 인스턴스를 지정한다. `Snapshot.h` 비교 규칙을 바탕으로 각 세션 내부 변화를 먼저 구한 뒤 같은 구간의 변화를 나란히 표시한다. 모듈은 가능한 경우 파일 신원, 콜백은 계열 및 소유 모듈 상대 위치, 핸들은 대상 프로세스 인스턴스·소유자와 권한으로 대조한다. ASLR 주소와 재사용된 PID·핸들 값은 세션 간 식별자가 아니다.
@@ -79,27 +81,37 @@ Windows Event Log의 파일 조회로 명시적으로 선택된 EVTX만 읽는�
 
 비교표는 조사 변화, 대조 변화, 버전 차이, 확인 범위를 분리한다. 양쪽에서 반복된 행도 그대로 보여 준다. 한 시점의 컬렉션이 부분적이면 누락 행을 제거로 간주하지 않는다. 라이브 핸들을 수집할 수 없는 덤프는 ‘비교 불가’, 읽기 권한이 있어도 ‘실제 읽기 미확인’으로 표시한다. 버전 조합이 다르거나 미상일 때 정상 기준선 일치 판정을 보류한다.
 
+세 단계의 스냅샷과 일치하는 버전 정보가 조사 세션과 모든 대조 세션에 있어야 `BaselineComparisonAvailable`을 표시한다. 조사 세션과 대조 세션이 동일한 디버거 세션·대상 세대·정지 시점의 캡처를 공유하면 `SharedControlCapture`로 기준선 판정을 보류한다. 개별 수집이 불완전하면 그 한계도 함께 확인한다.
+
+`repeatInControl`은 조사 세션의 같은 전이 구간에서 대상 간 식별이 가능한 변화만 비교한다. 같은 변화를 확인하면 `true`, 모든 대조군에서 해당 항목의 수집과 식별이 완전하고 일치하는 변화가 없을 때만 `false`를 쓴다. 대조 세션 자체의 행이나 비교할 수 없는 행에는 `null`을 쓴다.
+
+`!handles`는 보관 결과의 `analysis.handleScope`에 소유자·대상 PID 필터를 기록한다. 같은 소유자 범위를 수집하고 같은 정지 시점의 프로세스 목록을 붙여야 권한 변화를 비교할 수 있다. 예를 들어 한쪽은 특정 소유자만, 다른 쪽은 전체 소유자를 조회했다면 `HandleScopeMismatch`를 표시한다. 일부만 수집됐거나 필터 정보를 알 수 없는 입력은 제거 판정에 쓰지 않는다.
+
 ## 5. IDA 분석 묶음
 
 선택한 후보의 원본 행과 메모에서 동일한 데이터 모델로 UTF-8 요약과 버전 있는 JSON을 생성한다. 내용은 캡처 식별자·관측 시각·선택 주소·관련 행·메모와 소유권 근거다. 파일 연결 근거가 있을 때만 파일 SHA-256·모듈 기준 주소·이미지 범위·RVA를 제공한다. 미귀속이면 캡처 내 주소와 실제 읽기에 성공한 구간만 기록한다. 확보 구간은 같은 캡처의 보관된 메모리 읽기 행에서 모으므로 후보 행 자체에 바이트가 없어도 채워지며, 그런 행이 하나도 없으면 빈 배열과 함께 한계 행을 남긴다. `sources`의 `collection`은 선택한 결과를 만든 컬렉션(명령) 이름이고 `row`는 그 결과의 행 번호다. 읽지 않은 구간을 0으로 채워 확보한 바이트라고 보고하지 않는다.
 
 **내보내는 쪽의 연결 검사:** 후보 주소가 같은 캡처의 단 하나의 모듈 범위에 속해야 한다. 또한 대상 측 수집 기록 하나가 그 캡처 ID·모듈 인스턴스(베이스와 크기)와 로드 원본 파일 바이트의 SHA-256을 함께 식별해야 한다. 이 기록의 원본 행을 보존하고 별도로 제공된 파일의 SHA-256과 대조한다. 모두 맞을 때만 `후보 주소 − 모듈 베이스`를 RVA로 내보낸다. 기존 `driver-audit`가 계산한 분석 호스트 파일 해시, Sysmon의 경로와 해시만 있는 행, 같은 이름·크기 또는 사후에 같은 경로에서 읽은 파일은 모듈 인스턴스와의 연결 증거가 아니다. 필요한 수집 기록이 없거나 서로 충돌하면 RVA와 탐색용 파일 해시를 생략한다. 따라서 동명인 다른 파일을 분석가와 IDA 담당자가 똑같이 선택하더라도 캡처 주소를 그 파일에 연결할 수 없다.
 
+모듈 범위 확인에는 선택한 결과와 디버거 컨텍스트가 같은 `lm`의 완료 결과를 사용한다. 가상 메모리에서 읽은 연속 구간은 반복과 겹침을 합친 뒤 주소순으로 최대 64개를 내보낸다. 이 한도를 넘기면 `AcquiredRangeLimit`과 `Partial`을 기록한다.
+
+파일을 연결할 때 `captureId`는 선택한 결과 ID 또는 결과의 `target`에서 만든 `sessionId:targetGeneration:stopEpoch`와 일치해야 한다. `targetId`를 제공한다면 같은 `sessionId`를 사용한다. 아래 예시의 세션은 `demo-vm`, 대상 세대는 1, 정지 시점은 3이다. 외부 수집기의 식별자와 이 값들의 대응을 확인할 수 없으면 파일 연결을 보류한다.
+
 **파일 귀속 입력:** 분석가는 대상 측 증거 수집기가 보관한 로드 기록을 UTF-8 JSON으로 가져온다. 아래는 `kndbgx.load-bindings.v1`의 합성 입력이다. 이는 기존 `!snapshot`의 출력이 아니다. 생산자는 파일을 로드할 때 그 로드에 사용된 원본 바이트를 해시하고, 해당 로드 인스턴스가 캡처 때까지 언로드·교체되지 않았음을 추적할 수 있어야 한다. 원본 기록의 출처를 확인한 조사 자료만 선택하며, 가져온 JSON 자체가 수집기의 진위나 진술의 정확성을 증명하지 않는다.
 
 ```json
-{"schema":"kndbgx.load-bindings.v1","producer":"Demo capture recorder","bindings":[{"targetId":"demo-vm","captureId":"demo-stop-3","captureSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","moduleBase":"0xffff800000001000","imageSize":"0x2000","loadedFileSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
+{"schema":"kndbgx.load-bindings.v1","producer":"Demo capture recorder","bindings":[{"targetId":"demo-vm","captureId":"demo-vm:1:3","captureSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","moduleBase":"0x101000","imageSize":"0x2000","loadedFileSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
 ```
 
-가져오기에서 대상·캡처와 선택한 캡처 파일의 실제 해시를 확인한다. 주소·크기·해시는 아래 전달 형식과 같은 규칙을 따른다. 예를 들어 해당 캡처의 모듈 목록에서 위 범위가 유일하고 별도 원본 파일의 실제 해시도 위 `loadedFileSha256`과 같다면, 후보 `0xffff800000001010`은 RVA `0x10`이다. `sources`에 **입력 JSON 원본 바이트**의 SHA-256, `collection: "bindings"`, `row: 0`을 추가하고 `file.bindingSource`로 그 원소를 가리킨다. 불명확한 출처, 다른 캡처 해시, 중복·충돌하는 바인딩, 잘못된 필드 또는 별도 파일의 불일치는 원본 행과 이유만 보존하고 파일 이동을 제공하지 않는다. 이 입력이 없더라도 아래의 미귀속 내보내기는 가능하다.
+가져오기에서 대상·캡처와 선택한 캡처 파일의 실제 해시를 확인한다. 주소·크기·해시는 아래 전달 형식과 같은 규칙을 따른다. 예를 들어 해당 캡처의 모듈 목록에서 위 범위가 유일하고 별도 원본 파일의 실제 해시도 위 `loadedFileSha256`과 같다면, 후보 `0x101010`은 RVA `0x10`이다. `sources`에 **입력 JSON 원본 바이트**의 SHA-256, `collection: "bindings"`, `row: 0`을 추가하고 `file.bindingSource`로 그 원소를 가리킨다. 불명확한 출처, 다른 캡처 해시, 중복·충돌하는 바인딩, 잘못된 필드 또는 별도 파일의 불일치는 원본 행과 이유만 보존하고 파일 이동을 제공하지 않는다. 이 입력이 없더라도 아래의 미귀속 내보내기는 가능하다.
 
 전달 파일의 v1 형식은 UTF-8 JSON 객체다. 다음은 파일에 귀속되지 않고 두 구간만 읽힌 예다.
 
 ```json
 {
-  "schema":"kndbgx.ida-handoff.v1", "captureId":"demo-stop-3",
-  "observedAt":null, "address":"0xffff800000001010",
-  "readRanges":[{"start":"0xffff800000001000","size":"0x20"},{"start":"0xffff800000002000","size":"0x10"}],
+  "schema":"kndbgx.ida-handoff.v1", "captureId":"demo-vm:1:3",
+  "observedAt":null, "address":"0x101010",
+  "readRanges":[{"start":"0x101000","size":"0x20"},{"start":"0x102000","size":"0x10"}],
   "sources":[{"inputSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","collection":"!mapper","row":0}],
   "note":"첫 구간의 후보. 두 구간 사이의 바이트는 읽지 못함."
 }

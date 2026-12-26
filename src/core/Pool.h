@@ -51,6 +51,45 @@ struct BigPoolEntry
     bool NonPagedKnown = false;
 };
 
+struct PoolPageCoverage
+{
+    uint64_t Total;
+    uint64_t Inspected;
+    uint64_t Unknown;
+    uint64_t NonPresent;
+
+    bool AnyPresent() const
+    {
+        return Unknown < Inspected && NonPresent < Inspected - Unknown;
+    }
+
+    bool MappingComplete() const
+    {
+        return Total != 0 && Inspected == Total && Unknown == 0 && NonPresent <= Inspected;
+    }
+
+    bool PermissionsComplete() const
+    {
+        return MappingComplete() && NonPresent == 0;
+    }
+};
+
+// Acquisition already counted every slot with an unknown pool class.
+struct PoolPermissionGaps
+{
+    uint64_t Incomplete = 0;
+    uint64_t AdditionalUnknown = 0;
+
+    void Record(const BigPoolEntry &entry)
+    {
+        ++Incomplete;
+        if (entry.NonPagedKnown)
+        {
+            ++AdditionalUnknown;
+        }
+    }
+};
+
 inline bool ParseBigPool64(std::span<const unsigned char> bytes, std::vector<BigPoolEntry> &entries)
 {
     entries.clear();
@@ -99,7 +138,15 @@ struct PoolTableLayout
     unsigned TagOffset = 0;
     unsigned SizeOffset = 0;
     unsigned SizeBytes = 0;
+    bool WdkPoolFlags = false;
 };
+
+inline bool HasWdkPoolFlags(const PoolTableLayout &layout, const std::optional<FieldInfo> &flags)
+{
+    return layout.EntrySize == 32 && layout.VaOffset == 0 && layout.TagOffset == 8 && layout.SizeOffset == 16 &&
+           layout.SizeBytes == 8 && flags && flags->Offset == 12 && flags->Size == 4 &&
+           flags->BitOffset == 8u && flags->BitWidth == 12u && flags->ValidFor(layout.EntrySize);
+}
 
 constexpr unsigned kPoolMaxTableEntries = 4000000;
 
@@ -168,8 +215,15 @@ inline PoolTableEntryKind DecodePoolTableEntry64(const unsigned char *raw, const
     entry.Address = va;
     entry.Size = bytes;
     std::memcpy(entry.Tag.data(), raw + layout.TagOffset, 4);
-    // PoolFlags/PoolType encoding varies by kernel. Without a verified
-    // interpretation, the caller must retain an unknown pool class.
+    if (layout.WdkPoolFlags && layout.EntrySize == 32)
+    {
+        // WDK 28000 wdm.h: POOL_FLAG_NON_PAGED, NON_PAGED_EXECUTE, PAGED.
+        uint32_t storage = 0;
+        std::memcpy(&storage, raw + 12, sizeof(storage));
+        const auto flags = (storage >> 8) & 0x1c0u;
+        entry.NonPaged = flags == 0x40 || flags == 0x80;
+        entry.NonPagedKnown = entry.NonPaged || flags == 0x100;
+    }
     return PoolTableEntryKind::Entry;
 }
 } // namespace kncore

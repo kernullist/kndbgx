@@ -46,7 +46,9 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="src\selftest\SelfTest.cpp" />
+    <ClCompile Include="src\selftest\SelfTest.cpp">
+      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="src\ui\Bridge.cpp" />
     <ClCompile Include="src\catalog\Catalog.cpp" />
     <ClCompile Include="src\cmd\Dispatcher.cpp" />

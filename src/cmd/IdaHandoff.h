@@ -71,12 +71,12 @@ inline bool ValidateReadRanges(const std::vector<ReadRange> &ranges, std::wstrin
             *reason = L"ZeroSizedRange";
             return false;
         }
-        if (sorted[i].Start > UINT64_MAX - sorted[i].Size)
+        if (sorted[i].Start > UINT64_MAX - (sorted[i].Size - 1))
         {
             *reason = L"RangeLastByteOverflow";
             return false;
         }
-        if (i + 1 < sorted.size() && sorted[i].Start + sorted[i].Size > sorted[i + 1].Start)
+        if (i + 1 < sorted.size() && sorted[i + 1].Start - sorted[i].Start < sorted[i].Size)
         {
             *reason = L"OverlappingRanges";
             return false;
@@ -92,14 +92,14 @@ inline bool ValidateReadRanges(const std::vector<ReadRange> &ranges, std::wstrin
 inline void AppendAcquiredRuns(const knjson::Value &row, std::vector<ReadRange> *runs)
 {
     const auto &bytes = row.Get(L"bytes");
-    if (!row.IsObject() || !bytes.IsArray() || bytes.Items().empty() || bytes.Items().size() > 64 ||
-        row.Get(L"addressSpace").AsString(L"virtual") != L"virtual")
+    if (row.Get(L"kind").AsString(L"") != L"MemoryBytes" || !bytes.IsArray() || bytes.Items().empty() || bytes.Items().size() > 64 ||
+        (!row.Get(L"addressSpace").IsNull() && row.Get(L"addressSpace").AsString(L"") != L"virtual"))
     {
         return;
     }
     uint64_t address = 0;
     if (!ParseHexQuantity(row.Get(L"address").AsString(L""), &address) || address == 0 ||
-        address > UINT64_MAX - bytes.Items().size())
+        address > UINT64_MAX - (bytes.Items().size() - 1))
     {
         return;
     }
@@ -108,7 +108,8 @@ inline void AppendAcquiredRuns(const knjson::Value &row, std::vector<ReadRange> 
     uint64_t size = 0;
     for (size_t index = 0; index < items.size(); ++index)
     {
-        if (items[index].IsNull())
+        const auto byte = items[index].AsDouble(-1);
+        if (!(byte >= 0 && byte <= 255) || byte != static_cast<unsigned>(byte))
         {
             if (size != 0)
             {
@@ -143,11 +144,8 @@ inline std::vector<ReadRange> MergeAcquiredRuns(std::vector<ReadRange> runs)
     {
         if (!merged.empty() && range.Start - merged.back().Start <= merged.back().Size)
         {
-            const auto end = range.Start + range.Size;
-            if (end - merged.back().Start > merged.back().Size)
-            {
-                merged.back().Size = end - merged.back().Start;
-            }
+            const auto extent = (range.Start - merged.back().Start) + range.Size;
+            merged.back().Size = std::max(merged.back().Size, extent);
             continue;
         }
         merged.push_back(range);
@@ -158,7 +156,7 @@ inline std::vector<ReadRange> MergeAcquiredRuns(std::vector<ReadRange> runs)
 // Builds the acquired byte ranges of one capture from every retained memory row set that
 // shares it. A mapper candidate row carries no bytes of its own, so the capture's reads are
 // the only evidence of which ranges around the candidate were actually acquired.
-inline std::vector<ReadRange> AcquiredRangesOf(const std::vector<const knjson::Value *> &rowSets)
+inline std::vector<ReadRange> AcquiredRangesOf(const std::vector<const knjson::Value *> &rowSets, bool *truncated = nullptr)
 {
     std::vector<ReadRange> runs;
     for (const auto *rows : rowSets)
@@ -170,17 +168,19 @@ inline std::vector<ReadRange> AcquiredRangesOf(const std::vector<const knjson::V
         for (const auto &row : rows->Items())
         {
             AppendAcquiredRuns(row, &runs);
-            if (runs.size() >= 64)
-            {
-                break;
-            }
-        }
-        if (runs.size() >= 64)
-        {
-            break;
         }
     }
-    return MergeAcquiredRuns(std::move(runs));
+    auto merged = MergeAcquiredRuns(std::move(runs));
+    constexpr size_t limit = 64;
+    if (truncated != nullptr)
+    {
+        *truncated = merged.size() > limit;
+    }
+    if (merged.size() > limit)
+    {
+        merged.resize(limit);
+    }
+    return merged;
 }
 
 // One row set is the single-result case.
@@ -194,6 +194,9 @@ struct ModuleRange
     uint64_t Base = 0;
     uint64_t Size = 0;
     std::wstring Identity;
+    std::wstring Name;
+    std::wstring Timestamp;
+    bool operator==(const ModuleRange &) const = default;
 };
 
 // The candidate address must belong to exactly one module range of the capture.
@@ -202,12 +205,16 @@ inline bool UniqueModuleRange(const std::vector<ModuleRange> &ranges, uint64_t a
     size_t found = 0;
     for (const auto &range : ranges)
     {
-        if (range.Size == 0 || range.Base > UINT64_MAX - range.Size)
+        if (range.Size == 0 || range.Base > UINT64_MAX - (range.Size - 1))
         {
             continue;
         }
         if (address >= range.Base && address - range.Base < range.Size)
         {
+            if (found != 0 && range == *match)
+            {
+                continue;
+            }
             *match = range;
             ++found;
         }
@@ -260,7 +267,7 @@ inline bool ParseBindings(const knjson::Value &document, std::vector<Binding> *b
         if (binding.CaptureId.empty() || binding.CaptureId.size() > 256 || !IsDigest(binding.CaptureSha256) ||
             !IsDigest(binding.LoadedFileSha256) || !ParseHexQuantity(entry.Get(L"moduleBase").AsString(L""), &binding.ModuleBase) ||
             !ParseHexQuantity(entry.Get(L"imageSize").AsString(L""), &binding.ImageSize) || binding.ImageSize == 0 ||
-            binding.ModuleBase > UINT64_MAX - binding.ImageSize)
+            binding.ModuleBase > UINT64_MAX - (binding.ImageSize - 1))
         {
             binding.Reason = L"InvalidBindingRecord";
             bindings->push_back(std::move(binding));
@@ -287,6 +294,11 @@ inline HandoffPlan PlanHandoff(uint64_t address, const ModuleRange &module, cons
                               const std::wstring &captureSha256, const std::wstring &moduleFileSha256)
 {
     HandoffPlan plan;
+    if (address < module.Base || address - module.Base >= module.Size || module.Base > UINT64_MAX - (module.Size - 1))
+    {
+        plan.Reason = L"AddressOutsideSingleModule";
+        return plan;
+    }
     if (!IsDigest(captureSha256))
     {
         plan.Reason = L"CaptureDigestUnavailable";
@@ -301,27 +313,26 @@ inline HandoffPlan PlanHandoff(uint64_t address, const ModuleRange &module, cons
     for (size_t index = 0; index < bindings.size(); ++index)
     {
         const auto &binding = bindings[index];
-        if (!binding.Valid || binding.CaptureSha256 != captureSha256 || binding.ModuleBase != module.Base ||
-            binding.ImageSize != module.Size || binding.LoadedFileSha256 != moduleFileSha256)
+        if (!binding.Valid || binding.CaptureSha256 != captureSha256 || binding.ModuleBase != module.Base)
         {
             continue;
         }
-        plan.FileBound = true;
-        plan.Rva = address - module.Base;
         plan.BindingIndex = index;
         ++matched;
     }
-    if (!plan.FileBound)
+    if (matched > 1)
+    {
+        plan.Reason = L"ConflictingBindings";
+        return plan;
+    }
+    if (matched == 0 || bindings[plan.BindingIndex].ImageSize != module.Size ||
+        bindings[plan.BindingIndex].LoadedFileSha256 != moduleFileSha256)
     {
         plan.Reason = L"NoBindingForCaptureAndModuleInstance";
         return plan;
     }
-    if (matched > 1)
-    {
-        plan.FileBound = false;
-        plan.Reason = L"ConflictingBindings";
-        return plan;
-    }
+    plan.FileBound = true;
+    plan.Rva = address - module.Base;
     plan.Reason = L"CaptureModuleInstanceAndFileIdentified";
     return plan;
 }

@@ -7,7 +7,6 @@ namespace kncmd
 {
 namespace
 {
-using sessions::HandleChange;
 using sessions::HandleObservation;
 using sessions::HandlePhase;
 
@@ -16,8 +15,9 @@ constexpr const wchar_t *PhaseNames[PhaseCount] = {L"before", L"during", L"after
 
 struct PhaseInputs
 {
-    std::vector<kncore::Snapshot> Snapshots;
-    std::vector<std::wstring> SnapshotPaths;
+    std::optional<kncore::Snapshot> Capture;
+    size_t DeclaredSnapshots = 0;
+    bool MissingResult = false;
     std::vector<std::shared_ptr<const kncore::StoredResult>> Results;
     std::vector<std::wstring> ResultIds;
 };
@@ -52,32 +52,93 @@ void EmitGap(Ctx &ctx, const std::wstring &role, const std::wstring &reason, con
 
 // A phase is only comparable against another phase when the same stop's process
 // list resolves the owner instance. Rows that cannot be resolved stay visible.
-HandlePhase BuildHandlePhase(const PhaseInputs &inputs, const std::vector<knjson::Value> &processRows,
-                             const std::wstring &targetPid, const std::wstring &targetCreateTime)
+HandlePhase BuildHandlePhase(const PhaseInputs &inputs, bool stable, const std::wstring &targetPid, const std::wstring &targetCreateTime)
 {
     HandlePhase phase;
+    phase.InputPresent = inputs.MissingResult || !inputs.Results.empty();
+    if (!phase.InputPresent)
+    {
+        phase.Reason = L"NoHandleInput";
+        return phase;
+    }
+    if (inputs.MissingResult)
+    {
+        phase.Reason = L"SourceNotRetained";
+    }
+    const auto *snapshot = stable && inputs.Capture ? &*inputs.Capture : nullptr;
+    const knjson::Value *processes = nullptr;
+    std::map<std::wstring, std::wstring> owners;
+    if (snapshot != nullptr && snapshot->Metadata.Get(L"targetStable").AsBool(false))
+    {
+        const auto found = snapshot->Collections.find(L"processes");
+        if (found != snapshot->Collections.end() && found->second.Get(L"status").AsString(L"") == L"Success" &&
+            found->second.Get(L"coverage").Get(L"complete").AsBool(false) &&
+            found->second.Get(L"coverage").Get(L"unknownEntries").AsString(L"") == L"0" &&
+            found->second.Get(L"coverage").Get(L"unreadableEntries").AsString(L"") == L"0")
+        {
+            processes = &found->second;
+            owners = sessions::ProcessInstances(processes->Get(L"rows"));
+        }
+    }
     for (size_t index = 0; index < inputs.Results.size(); ++index)
     {
         const auto &stored = inputs.Results[index];
-        phase.InputPresent = true;
-        const auto command = stored->Data.CommandId;
-        if (command != L"!handles")
+        const auto &data = stored->Data;
+        std::wstring failure;
+        if (data.CommandId != L"!handles")
         {
-            phase.Excluded.push_back({inputs.ResultIds[index], 0, L"NotAHandleResult:" + command});
-            continue;
+            failure = L"NotAHandleResult:" + data.CommandId;
         }
-        if (stored->Data.State == kncore::Status::Unavailable || stored->Data.State == kncore::Status::Unsupported)
+        else if (data.State == kncore::Status::Unavailable || data.State == kncore::Status::Unsupported)
         {
-            phase.Reason = L"LiveHandlesUnavailable";
-            continue;
+            failure = L"LiveHandlesUnavailable";
         }
-        if (phase.Reason.empty() || phase.Reason == L"LiveHandlesUnavailable")
+        else if (data.State != kncore::Status::Success || !data.Collected.Complete || data.Collected.Unknown || data.Collected.Unreadable)
         {
-            phase.Reason = L"LiveHandlesComparable";
+            failure = L"HandleInputIncomplete";
+        }
+        else if (processes == nullptr)
+        {
+            failure = L"MissingProcessInventory";
+        }
+        else
+        {
+            const auto sameStop = [&](const knjson::Value &target)
+            {
+                return !data.Stamp.SessionId.empty() && data.Stamp.SessionId == target.Get(L"sessionId").AsString(L"") &&
+                       std::to_wstring(data.Stamp.TargetGeneration) == target.Get(L"targetGeneration").AsString(L"") &&
+                       std::to_wstring(data.Stamp.StopEpoch) == target.Get(L"stopEpoch").AsString(L"");
+            };
+            const auto &scope = data.Analysis.Get(L"handleScope");
+            if (!sameStop(snapshot->Metadata.Get(L"target")) || !sameStop(processes->Get(L"target")))
+            {
+                failure = L"HandleStopMismatch";
+            }
+            else if (!scope.IsObject() || scope.Get(L"targetPid").AsString(targetPid) != targetPid)
+            {
+                failure = L"HandleScopeMismatch";
+            }
+            else
+            {
+                phase.OwnerScopes.insert(scope.Get(L"ownerPid").AsString(L"*"));
+            }
+        }
+        if (!failure.empty())
+        {
+            phase.Reason = failure;
+            phase.Excluded.push_back({inputs.ResultIds[index], 0, failure});
+            continue;
         }
         const auto &rows = stored->Data.Rows.Items();
         for (size_t rowIndex = 0; rowIndex < rows.size(); ++rowIndex)
         {
+            const auto &row = rows[rowIndex];
+            const auto pid = row.Get(L"targetPid").AsString(L"");
+            if (row.Get(L"kind").AsString(L"") == L"ProcessHandle" && !pid.empty() && pid != targetPid)
+            {
+                // Unfiltered results can contain handles to unrelated processes.
+                continue;
+            }
             uint32_t mask = 0;
             std::wstring reason;
             if (!sessions::HandleRowUsable(rows[rowIndex], targetPid, targetCreateTime, &mask, &reason))
@@ -90,40 +151,136 @@ HandlePhase BuildHandlePhase(const PhaseInputs &inputs, const std::vector<knjson
             observation.RowIndex = rowIndex;
             observation.OwnerPid = rows[rowIndex].Get(L"ownerPid").AsString(L"");
             observation.GrantedAccess = mask;
-            if (observation.OwnerPid.empty() ||
-                !sessions::ResolveOwner(processRows, observation.OwnerPid, &observation.OwnerCreateTime))
+            const auto owner = owners.find(observation.OwnerPid);
+            if (observation.OwnerPid.empty() || owner == owners.end() || owner->second.empty())
             {
                 phase.Excluded.push_back({inputs.ResultIds[index], rowIndex, L"OwnerInstanceUnresolved"});
                 continue;
             }
+            observation.OwnerCreateTime = owner->second;
             phase.Observations.push_back(std::move(observation));
         }
     }
-    phase.Comparable = phase.InputPresent && phase.Reason == L"LiveHandlesComparable";
-    if (!phase.InputPresent)
-    {
-        phase.Reason = L"NoHandleInput";
-    }
+    phase.Comparable = phase.Reason.empty() && phase.Excluded.empty();
     return phase;
 }
 
-std::vector<knjson::Value> ProcessRowsOf(const PhaseInputs &inputs)
+// Never compare target-local keys, missing identities or unrelated transitions across sessions.
+std::wstring RepeatKey(const knjson::Value &row)
 {
-    std::vector<knjson::Value> rows;
-    for (const auto &snapshot : inputs.Snapshots)
+    if (!row.Get(L"knownChanged").AsBool(false) || row.Get(L"unknownFields").AsBool(true))
     {
-        const auto found = snapshot.Collections.find(L"processes");
-        if (found == snapshot.Collections.end())
+        return {};
+    }
+    auto key = knjson::Value::MakeArray();
+    key.Push(row.Get(L"collector"));
+    key.Push(row.Get(L"state"));
+    for (const auto *side : {L"before", L"after"})
+    {
+        const auto &observation = row.Get(side);
+        if (observation.IsNull())
+        {
+            key.Push(knjson::Value());
+            continue;
+        }
+        const auto identity = kncore::SnapshotKey(observation, true);
+        if (identity.empty())
+        {
+            return {};
+        }
+        auto normalized = kncore::ComparableRow(observation, true);
+        bool unknown = false;
+        kncore::SameKnownValue(normalized, normalized, unknown);
+        if (unknown)
+        {
+            return {};
+        }
+        key.Push(knjson::Value(identity));
+        key.Push(normalized);
+    }
+    return key.Write();
+}
+
+bool SharesCapture(const SessionSpec &subject, const SessionSpec &control)
+{
+    for (const auto &left : subject.Phases)
+    {
+        if (!left.Capture)
         {
             continue;
         }
-        for (const auto &row : found->second.Get(L"rows").Items())
+        const auto &a = left.Capture->Metadata.Get(L"target");
+        for (const auto &right : control.Phases)
         {
-            rows.push_back(row);
+            if (!right.Capture)
+            {
+                continue;
+            }
+            const auto &b = right.Capture->Metadata.Get(L"target");
+            if (a.Get(L"sessionId").AsString(L"") == b.Get(L"sessionId").AsString(L"") &&
+                a.Get(L"targetGeneration").AsString(L"") == b.Get(L"targetGeneration").AsString(L"") &&
+                a.Get(L"stopEpoch").AsString(L"") == b.Get(L"stopEpoch").AsString(L""))
+            {
+                return true;
+            }
         }
     }
-    return rows;
+    return false;
 }
+
+// A positive repeat needs a matching observation. A negative needs coverage in every control.
+struct ControlTransition
+{
+    std::set<std::wstring> Changes;
+    std::map<std::wstring, size_t> CompleteControls;
+
+    void Record(const kncore::Result &diff)
+    {
+        std::set<std::wstring> complete;
+        for (const auto &input : diff.Analysis.Get(L"inputCollections").Items())
+        {
+            if (input.Get(L"coverageComplete").AsBool(false) && input.Get(L"identitiesKnown").AsBool(false))
+            {
+                complete.insert(input.Get(L"collector").AsString(L""));
+            }
+        }
+        for (const auto &row : diff.Rows.Items())
+        {
+            if (row.Get(L"state").AsString(L"") == L"Unchanged")
+            {
+                continue;
+            }
+            auto key = RepeatKey(row);
+            if (key.empty())
+            {
+                complete.erase(row.Get(L"collector").AsString(L""));
+            }
+            else
+            {
+                Changes.insert(std::move(key));
+            }
+        }
+        for (const auto &name : complete)
+        {
+            ++CompleteControls[name];
+        }
+    }
+
+    knjson::Value Repeat(const knjson::Value &row, size_t controls) const
+    {
+        const auto key = RepeatKey(row);
+        if (key.empty())
+        {
+            return {};
+        }
+        if (Changes.contains(key))
+        {
+            return knjson::Value(true);
+        }
+        const auto found = CompleteControls.find(row.Get(L"collector").AsString(L""));
+        return found != CompleteControls.end() && found->second == controls ? knjson::Value(false) : knjson::Value();
+    }
+};
 } // namespace
 
 // Compares the before/during/after phases of an investigation session against a
@@ -192,20 +349,24 @@ void DriverSessionsCommand(Ctx &ctx)
                 }
                 if (text.starts_with(L"snapshot:"))
                 {
+                    if (++spec.Phases[phase].DeclaredSnapshots != 1)
+                    {
+                        continue;
+                    }
                     kncore::Snapshot snapshot;
                     if (knutil::LoadSnapshot(text.substr(9), snapshot).State != kncore::Status::Success)
                     {
                         EmitGap(ctx, spec.Role, L"InvalidSnapshot", text);
                         continue;
                     }
-                    spec.Phases[phase].Snapshots.push_back(std::move(snapshot));
-                    spec.Phases[phase].SnapshotPaths.push_back(text.substr(9));
+                    spec.Phases[phase].Capture = std::move(snapshot);
                 }
                 else
                 {
                     auto stored = kncore::Results().Find(text);
                     if (!stored)
                     {
+                        spec.Phases[phase].MissingResult = true;
                         EmitGap(ctx, spec.Role, L"SourceNotRetained", text);
                         continue;
                     }
@@ -215,14 +376,15 @@ void DriverSessionsCommand(Ctx &ctx)
             }
         }
         // Every phase of one session must describe the same target generation.
-        std::set<std::wstring> identities;
+        std::set<std::pair<std::wstring, std::wstring>> identities;
         bool stable = true;
         for (size_t phase = 0; phase < PhaseCount; ++phase)
         {
-            for (const auto &snapshot : spec.Phases[phase].Snapshots)
+            if (spec.Phases[phase].Capture)
             {
-                identities.insert(snapshot.Metadata.Get(L"target").Get(L"sessionId").AsString(L"") + L":" +
-                                  snapshot.Metadata.Get(L"target").Get(L"targetGeneration").AsString(L""));
+                const auto &snapshot = *spec.Phases[phase].Capture;
+                identities.emplace(snapshot.Metadata.Get(L"target").Get(L"sessionId").AsString(L""),
+                                   snapshot.Metadata.Get(L"target").Get(L"targetGeneration").AsString(L""));
                 stable = stable && snapshot.Metadata.Get(L"targetStable").AsBool(true);
             }
         }
@@ -234,80 +396,48 @@ void DriverSessionsCommand(Ctx &ctx)
         specs.push_back(std::move(spec));
     }
 
-    struct ChangeKey
+    const auto subject = std::find_if(specs.begin(), specs.end(), [](const SessionSpec &spec)
     {
-        std::wstring Collector;
-        std::wstring Key;
-        std::wstring State;
-    };
-    auto compare = [](const ChangeKey &left, const ChangeKey &right)
-    {
-        return left.Collector < right.Collector || (left.Collector == right.Collector &&
-            (left.Key < right.Key || (left.Key == right.Key && left.State < right.State)));
-    };
-
-    // The subject session is declared, never inferred from input order: listing the control
-    // session first must not turn its changes into the investigation's and vice versa.
-    std::vector<SessionSpec> ordered;
-    for (const auto &spec : specs)
-    {
-        if (spec.Role == L"investigation")
-        {
-            ordered.push_back(spec);
-        }
-    }
-    if (ordered.empty())
+        return spec.Role == L"investigation";
+    });
+    if (subject == specs.end())
     {
         ctx.Out.Fail(kncore::Status::InvalidInput,
                      L"Declare exactly one session with role \"investigation\"; the other sessions are control sessions");
         return;
     }
+    std::rotate(specs.begin(), subject, subject + 1);
+    const auto &investigation = specs.front();
+    bool versionsMatch = specs.size() >= 2;
+    bool hasInputs = true;
     for (const auto &spec : specs)
     {
-        if (spec.Role != L"investigation")
+        versionsMatch = versionsMatch && sessions::BaselineComparable(investigation.WindowsBuild, investigation.GameVersion,
+                                                                      investigation.AntiCheatVersion, spec.WindowsBuild,
+                                                                      spec.GameVersion, spec.AntiCheatVersion);
+        hasInputs = hasInputs && spec.SnapshotsUsable;
+        if (&spec != &investigation && SharesCapture(investigation, spec))
         {
-            ordered.push_back(spec);
+            hasInputs = false;
+            EmitGap(ctx, spec.Role, L"SharedControlCapture");
+        }
+        for (const auto &phase : spec.Phases)
+        {
+            hasInputs = hasInputs && phase.Capture.has_value();
         }
     }
-    const auto &investigation = ordered.front();
-    std::set<ChangeKey, decltype(compare)> controlChanges(compare);
-    for (size_t index = 1; index < ordered.size(); ++index)
+    const bool comparable = versionsMatch && hasInputs;
+    ControlTransition controls[PhaseCount - 1];
+    for (size_t index = 1; comparable && index < specs.size(); ++index)
     {
-        const auto &control = ordered[index];
-        if (!control.SnapshotsUsable)
-        {
-            continue;
-        }
+        const auto &control = specs[index];
         for (size_t phase = 0; phase + 1 < PhaseCount; ++phase)
         {
-            if (control.Phases[phase].Snapshots.empty() || control.Phases[phase + 1].Snapshots.empty())
-            {
-                continue;
-            }
-            const auto diff = kncore::DiffSnapshots(control.Phases[phase].Snapshots.front(),
-                                                    control.Phases[phase + 1].Snapshots.front());
-            for (const auto &row : diff.Rows.Items())
-            {
-                if (row.Get(L"state").AsString(L"") == L"Unchanged")
-                {
-                    continue;
-                }
-                controlChanges.insert({row.Get(L"collector").AsString(L""), row.Get(L"key").AsString(L""),
-                                       row.Get(L"state").AsString(L"")});
-            }
+            const auto diff = kncore::DiffSnapshots(*control.Phases[phase].Capture, *control.Phases[phase + 1].Capture);
+            controls[phase].Record(diff);
         }
     }
-
-    // The normal baseline is comparable only when every control session declares the same
-    // Windows build, game version and anti-cheat version as the subject session.
-    bool comparable = ordered.size() >= 2;
-    for (size_t index = 1; index < ordered.size() && comparable; ++index)
-    {
-        comparable = sessions::BaselineComparable(investigation.WindowsBuild, investigation.GameVersion,
-                                                 investigation.AntiCheatVersion, ordered[index].WindowsBuild,
-                                                 ordered[index].GameVersion, ordered[index].AntiCheatVersion);
-    }
-    for (const auto &spec : ordered)
+    for (const auto &spec : specs)
     {
         auto version = knjson::Value::MakeObject();
         version.Set(L"kind", knjson::Value(L"SessionVersion"));
@@ -319,10 +449,10 @@ void DriverSessionsCommand(Ctx &ctx)
         version.Set(L"targetCreateTime", knjson::Value(spec.TargetCreateTime));
         version.Set(L"normalBaselineComparable", knjson::Value(comparable));
         result.Rows.Push(version);
-        if (!comparable)
+        if (!versionsMatch)
         {
-            EmitGap(ctx, spec.Role, ordered.size() < 2 ? L"NoControlSession" : L"VersionCombinationNotComparable",
-                    ordered.size() < 2
+            EmitGap(ctx, spec.Role, specs.size() < 2 ? L"NoControlSession" : L"VersionCombinationNotComparable",
+                    specs.size() < 2
                         ? L"Only the investigation session was declared, so no control comparison is available"
                         : L"A normal-baseline match is withheld while a build, game or anti-cheat version differs or is unknown");
         }
@@ -333,14 +463,14 @@ void DriverSessionsCommand(Ctx &ctx)
         for (size_t phase = 0; phase < PhaseCount; ++phase)
         {
             // The declared extra captures stay visible even though the phase comparison uses the first one.
-            if (spec.Phases[phase].Snapshots.size() > 1)
+            if (spec.Phases[phase].DeclaredSnapshots > 1)
             {
                 auto row = knjson::Value::MakeObject();
                 row.Set(L"kind", knjson::Value(L"SessionComparisonLimitation"));
                 row.Set(L"role", knjson::Value(spec.Role));
                 row.Set(L"phase", knjson::Value(PhaseNames[phase]));
                 row.Set(L"reason", knjson::Value(L"ExtraSnapshotsNotCompared"));
-                row.Set(L"declaredSnapshots", knjson::Value(static_cast<double>(spec.Phases[phase].Snapshots.size())));
+                row.Set(L"declaredSnapshots", knjson::Value(static_cast<double>(spec.Phases[phase].DeclaredSnapshots)));
                 row.Set(L"detail", knjson::Value(L"Only the first snapshot declared for this phase is compared"));
                 result.Rows.Push(row);
                 result.Limitations.Push(row);
@@ -350,7 +480,7 @@ void DriverSessionsCommand(Ctx &ctx)
         std::vector<HandlePhase> handlePhases;
         for (size_t phase = 0; phase < PhaseCount; ++phase)
         {
-            handlePhases.push_back(BuildHandlePhase(spec.Phases[phase], ProcessRowsOf(spec.Phases[phase]),
+            handlePhases.push_back(BuildHandlePhase(spec.Phases[phase], spec.SnapshotsUsable,
                                                     spec.TargetPid, spec.TargetCreateTime));
             if (!handlePhases.back().Excluded.empty())
             {
@@ -374,15 +504,13 @@ void DriverSessionsCommand(Ctx &ctx)
             const auto transition = std::wstring(PhaseNames[phase]) + L"->" + PhaseNames[phase + 1];
             if (handlePhases[phase].InputPresent || handlePhases[phase + 1].InputPresent)
             {
-                const auto unavailable = !handlePhases[phase].Comparable || !handlePhases[phase + 1].Comparable;
+                const auto &left = handlePhases[phase];
+                const auto &right = handlePhases[phase + 1];
+                const auto unavailable = !left.Comparable || !right.Comparable || left.OwnerScopes != right.OwnerScopes;
                 if (unavailable)
                 {
-                    const auto reason = !handlePhases[phase].InputPresent || !handlePhases[phase + 1].InputPresent
-                                            ? L"NoHandleInput"
-                                            : handlePhases[phase].Reason == L"LiveHandlesUnavailable" ||
-                                                      handlePhases[phase + 1].Reason == L"LiveHandlesUnavailable"
-                                                  ? L"LiveHandlesUnavailable"
-                                                  : L"HandleComparisonUnavailable";
+                    const auto reason = !left.Reason.empty() ? left.Reason : !right.Reason.empty() ? right.Reason :
+                                        left.OwnerScopes != right.OwnerScopes ? L"HandleScopeMismatch" : L"HandleComparisonUnavailable";
                     EmitGap(ctx, spec.Role, reason, transition);
                 }
                 for (const auto &change : sessions::CompareHandleMasks(handlePhases[phase], handlePhases[phase + 1]))
@@ -407,16 +535,12 @@ void DriverSessionsCommand(Ctx &ctx)
             {
                 continue;
             }
-            if (spec.Phases[phase].Snapshots.empty() || spec.Phases[phase + 1].Snapshots.empty())
+            if (!spec.Phases[phase].Capture || !spec.Phases[phase + 1].Capture)
             {
-                // One declared phase without a snapshot is a missing observation, not an unchanged one.
-                if (!spec.Phases[phase].Snapshots.empty() || !spec.Phases[phase + 1].Snapshots.empty())
-                {
-                    EmitGap(ctx, spec.Role, L"SnapshotPhaseMissing", transition);
-                }
+                EmitGap(ctx, spec.Role, L"SnapshotPhaseMissing", transition);
                 continue;
             }
-            const auto diff = kncore::DiffSnapshots(spec.Phases[phase].Snapshots.front(), spec.Phases[phase + 1].Snapshots.front());
+            const auto diff = kncore::DiffSnapshots(*spec.Phases[phase].Capture, *spec.Phases[phase + 1].Capture);
             if (diff.State == kncore::Status::InvalidInput || diff.State == kncore::Status::StaleContext ||
                 diff.State == kncore::Status::Unavailable)
             {
@@ -450,8 +574,9 @@ void DriverSessionsCommand(Ctx &ctx)
                 change.Set(L"unknownFields", row.Get(L"unknownFields"));
                 change.Set(L"before", row.Get(L"before"));
                 change.Set(L"after", row.Get(L"after"));
-                change.Set(L"repeatInControl", knjson::Value(controlChanges.contains(
-                    {row.Get(L"collector").AsString(L""), row.Get(L"key").AsString(L""), state})));
+                change.Set(L"repeatInControl", comparable && &spec == &investigation
+                                                   ? controls[phase].Repeat(row, specs.size() - 1)
+                                                   : knjson::Value());
                 change.Set(L"missingRowsAreNotRemovals", knjson::Value(true));
                 result.Rows.Push(change);
             }
@@ -474,7 +599,7 @@ void DriverSessionsCommand(Ctx &ctx)
     if (!result.Collected.Complete && result.State == kncore::Status::Success)
     {
         result.State = kncore::Status::Partial;
-        result.Collected.StopReason = comparable ? L"UnknownOrIncompleteInput" : L"VersionCombinationNotComparable";
+        result.Collected.StopReason = versionsMatch ? L"UnknownOrIncompleteInput" : L"VersionCombinationNotComparable";
     }
     for (size_t i = 0; i < std::min<size_t>(result.Rows.Items().size(), 96); ++i)
     {

@@ -194,6 +194,44 @@ template <typename Check> void RunAlpcRegression(Check check)
                          });
         AttachAlpcConnectionNames(budget.Report);
     };
+    {
+        auto closed = memory;
+        closed.Put(connection + 0x18, 0);
+        closed.Put(connection + 0x1a0, 0x63, 4);
+        closed.Put(connection - 0x50, 0);
+        WalkBudget unverified;
+        collect(closed, unverified);
+        check(unverified.Report.Collected.Unknown == 1, "alpc.release-needs-pdb-bits");
+        layout.Closed = layout.Initialized;
+        layout.Closed->BitOffset = 6;
+        layout.Disconnected = layout.Initialized;
+        layout.Disconnected->BitOffset = 5;
+        WalkBudget detached;
+        collect(closed, detached);
+        check(detached.Report.Collected.Unknown == 0 &&
+                  detached.Report.Rows.Items()[0].Get(L"ownerState").AsString(L"") == L"ReleasedOnClose" &&
+                  detached.Report.Rows.Items()[0].Get(L"nameState").AsString(L"") == L"Detached",
+              "alpc.closed-owner-and-unlinked-name-are-distinct-from-read-failure");
+        closed.Put(connection + 0x18, 0xffff800000010001ULL);
+        WalkBudget unverifiedTag;
+        collect(closed, unverifiedTag);
+        check(unverifiedTag.Report.Collected.Unknown == 1, "alpc.tagged-owner-needs-code-verification");
+        layout.TaggedOwnerReleaseVerified = true;
+        WalkBudget tagged;
+        collect(closed, tagged);
+        check(tagged.Report.Collected.Unknown == 0 &&
+                  tagged.Report.Rows.Items()[0].Get(L"ownerState").AsString(L"") == L"ReleasedOnClose",
+              "alpc.closed-owner-tag-is-not-a-process-address");
+        closed.Put(connection + 0x18, 0);
+        closed.Bytes.erase(connection - 0x50);
+        WalkBudget missingParent;
+        collect(closed, missingParent);
+        check(missingParent.Report.Collected.Unknown == 1, "alpc.unreadable-detached-parent-remains-unknown");
+        closed.Put(connection + 0x1a0, 3, 4);
+        WalkBudget active;
+        collect(closed, active);
+        check(active.Report.Collected.Unknown == 1, "alpc.active-port-needs-real-owner");
+    }
     WalkBudget full;
     collect(memory, full);
     for (const auto state : {Status::Cancelled, Status::StaleContext, Status::InternalFault})

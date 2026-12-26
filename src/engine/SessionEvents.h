@@ -71,6 +71,7 @@ class SessionEvents final : public DebugBaseEventCallbacksWide
     }
     STDMETHOD(SessionStatus)(ULONG) override
     {
+        epochs_.InvalidateMemory();
         if (epochs_.WalksInFlight() == 0)
         {
             epochs_.TargetChanged();
@@ -89,6 +90,10 @@ class SessionEvents final : public DebugBaseEventCallbacksWide
         // SetCurrentSystemId step fires DEBUG_CES_SYSTEMS itself). The first
         // observation after the walk still sees any change that persists.
         const bool inWalk = epochs_.WalksInFlight() > 0;
+        if ((flags & DEBUG_CES_EXECUTION_STATUS) != 0)
+        {
+            epochs_.InvalidateMemory();
+        }
         if ((flags & DEBUG_CES_SYSTEMS) != 0 && !inWalk)
         {
             knlog::Write(L"SessionEvents: systems changed (walks in flight: " + std::to_wstring(epochs_.WalksInFlight()) + L")");
@@ -125,6 +130,10 @@ class SessionEvents final : public DebugBaseEventCallbacksWide
     }
     STDMETHOD(ChangeDebuggeeState)(ULONG flags, ULONG64 argument) override
     {
+        if ((flags & DEBUG_CDS_DATA) != 0)
+        {
+            epochs_.InvalidateMemory();
+        }
         const bool displayRefresh =
             flags == DEBUG_CDS_REFRESH && (argument == DEBUG_CDS_REFRESH_EVALUATE || argument == DEBUG_CDS_REFRESH_EXECUTE ||
                                            argument == DEBUG_CDS_REFRESH_EXECUTECOMMANDFILE);

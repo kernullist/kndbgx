@@ -12,6 +12,23 @@ namespace knself
 template <typename Check> void RunMapperRegression(Check check)
 {
     using namespace kncore;
+    {
+        uint64_t remaining = 8;
+        const auto nx = [](uint64_t)
+        {
+            return true;
+        };
+        check(MapperRangeWithoutActiveCode(4096, 4097, remaining, nx) && remaining == 6,
+              "mapper.preflight-must-include-the-last-partial-page");
+        check(!MapperRangeWithoutActiveCode(4096, 8192, remaining, [](uint64_t page)
+        {
+            return page == 4096;
+        }) && remaining == 4, "mapper.unknown-or-executable-tail-still-needs-a-probe");
+        check(!MapperRangeWithoutActiveCode(4096, 5 * 4096, remaining, nx) &&
+                  !MapperRangeWithoutActiveCode(4096, 0, remaining, nx) && !MapperRangeWithoutActiveCode(4097, 16, remaining, nx) &&
+                  !MapperRangeWithoutActiveCode(UINT64_MAX - 4095, 4097, remaining, nx) && remaining == 4,
+              "mapper.preflight-refuses-overflow-unaligned-and-unbounded-ranges");
+    }
     MapperImageFacts facts;
     facts.Base = 0xffffbd816181c000ULL;
     facts.Size = 0x2000;

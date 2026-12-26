@@ -4,11 +4,18 @@
 #include "../core/BfeRead.h"
 #include "../core/BfeResources.h"
 #include "../engine/ContextGuard.h"
+#include "../engine/BfeTranslation.h"
 
 namespace kncmd
 {
 namespace
 {
+void RecordWfpTime(knjson::Value &analysis, const wchar_t *key, std::chrono::steady_clock::time_point start)
+{
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    analysis.Set(key, knjson::Value(std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count())));
+}
+
 bool LoadResourceLayout(knengine::LayoutResolver &resolver, kncore::ResourceLayout &layout)
 {
     using namespace kncore;
@@ -52,17 +59,31 @@ bool LoadResourceLayout(knengine::LayoutResolver &resolver, kncore::ResourceLayo
 }
 
 void CollectBfeMetadata(Ctx &ctx, const kncore::TargetArchitecture &architecture, kncore::WalkBudget &budget,
-                        std::vector<kncore::BfeRecord> &records, knjson::Value &analysis)
+                        std::vector<kncore::BfeRecord> &records, knjson::Value &analysis, const kncore::WfpSelection &selection,
+                        const knjson::Value &runtime, bool wfp3501)
 {
     using namespace kncore;
+    const auto discoveryStart = std::chrono::steady_clock::now();
     knengine::ContextGuard restore(ctx.Session);
     CollectionReadGuard setup(ctx.Session, budget);
     knengine::LayoutResolver layout(ctx.Session, setup);
     uint64_t process = 0;
     uint64_t module = 0;
     uint64_t pid = 0;
+    uint64_t processDtb = 0;
     uint64_t candidates = 0;
-    bool profileVerified = false;
+    const wchar_t *profileVerified = nullptr;
+    static EpochValue<BfeLoaderExclusions> excludedHosts;
+    const auto generation = knengine::Epochs().MemoryGeneration();
+    const auto stamp = ctx.Session.RefreshStamp();
+    const auto sameStop = [&]()
+    {
+        return stamp.Context.Complete() && knengine::SessionObserverReady() &&
+               knengine::Epochs().State() == SessionState::ReadyStopped && knengine::Epochs().Stamp() == stamp &&
+               knengine::Epochs().MemoryGeneration() == generation;
+    };
+    size_t reused = 0;
+    bool translated = false;
     do
     {
         if (!restore.Valid())
@@ -86,21 +107,63 @@ void CollectBfeMetadata(Ctx &ctx, const kncore::TargetArchitecture &architecture
         }
         std::vector<ProcRow> processes;
         CmdText inventory;
-        CollectProcesses(ctx.Session, layout, &processes, inventory);
+        BfeDiscoveryWindow discovery(budget);
+        const auto inventoryStart = std::chrono::steady_clock::now();
+        CollectProcesses(ctx.Session, layout, &processes, inventory, budget.Deadline);
+        RecordWfpTime(analysis, L"bfeInventoryMilliseconds", inventoryStart);
+        const auto &progress = inventory.Details.Collected;
+        analysis.Set(L"bfeInventoryReason", knjson::Value(progress.StopReason));
+        analysis.Set(L"bfeInventoryVisited", knjson::Value(std::to_wstring(progress.Visited)));
         if (inventory.Details.State != Status::Success || !inventory.Details.Collected.Complete)
         {
+            ctx.Out.AddLine(L"[wfp.bfe.inventory] visited=" + std::to_wstring(progress.Visited) +
+                            L" state=" + StatusName(inventory.Details.State) + L" reason=" + progress.StopReason);
             budget.Stop(WfpTerminalRead(inventory.Details.State) ? inventory.Details.State : Status::Unavailable,
                         L"BfeProcessInventoryIncomplete");
             break;
         }
-        const auto translate = [&](uint64_t address) -> std::optional<uint64_t>
+        using Clock = std::chrono::steady_clock;
+        const bool eligible = inventory.Details.Consistency == L"stopped" && inventory.Details.Stamp == stamp && sameStop();
+        const auto loaderStart = Clock::now();
+        Clock::duration translationTime{};
+        Clock::duration completedTranslation{};
+        Clock::duration contextTime{};
+        size_t translations = 0;
+        uint64_t activeDtb = 0;
+        knengine::BfeTranslation translation(ctx.Session, architecture, budget, eligible, sameStop,
+            [&](uint64_t address) -> std::optional<uint64_t>
         {
             ULONG64 physical = 0;
             return ctx.Session.TranslateVirtual(address, &physical) ? std::optional<uint64_t>(physical) : std::nullopt;
+        });
+        const auto translate = [&](uint64_t address) -> std::optional<uint64_t>
+        {
+            const auto start = Clock::now();
+            const auto physical = translation.Address(address, activeDtb);
+            translated |= eligible;
+            translationTime += Clock::now() - start;
+            ++translations;
+            return physical;
         };
         BfeProcessReader processMemory(ctx.Session, translate);
         BfeReader read(processMemory, budget);
         bool discoveryComplete = true;
+        std::set<uint64_t> policyStores;
+        std::set<uint64_t> policyServices;
+        std::set<uint64_t> missingLoaders;
+        std::set<uint64_t> retiredHosts;
+        uint64_t policyProbes = 0;
+        const bool checkPolicyStore = selection.Kinds.contains(L"providers");
+        BfeLoaderExclusions exclusions;
+        if (eligible)
+        {
+            auto previous = excludedHosts.Get(stamp);
+            if (previous && previous->Generation == generation)
+            {
+                exclusions = std::move(*previous);
+            }
+            exclusions.Generation = generation;
+        }
         for (const auto &candidate : processes)
         {
             if (_wcsicmp(candidate.Image.c_str(), L"svchost.exe") != 0)
@@ -117,9 +180,30 @@ void CollectBfeMetadata(Ctx &ctx, const kncore::TargetArchitecture &architecture
             {
                 break;
             }
-            if (!peb || *peb == 0 || ctx.Session.SystemObjects()->SetImplicitProcessDataOffset(candidate.Eprocess) != S_OK)
+            const auto key = eligible && peb ? BfeLoaderExclusions::Identity(candidate, *peb) : std::nullopt;
+            if (exclusions.Contains(key, checkPolicyStore))
             {
-                discoveryComplete = false;
+                ++reused;
+                policyProbes += checkPolicyStore;
+                continue;
+            }
+            // A wider probe replaces a narrower one, including on read failure.
+            exclusions.Record(key, std::nullopt, nullptr);
+            const auto contextStart = Clock::now();
+            activeDtb = candidate.DtbKnown ? candidate.DirectoryTableBase : 0;
+            const bool ready = peb && *peb != 0 && ctx.Session.SystemObjects()->SetImplicitProcessDataOffset(candidate.Eprocess) == S_OK;
+            contextTime += Clock::now() - contextStart;
+            if (!ready)
+            {
+                if (!peb || *peb == 0)
+                {
+                    missingLoaders.insert(candidate.Eprocess);
+                }
+                else
+                {
+                    analysis.Set(L"bfeLoaderFailure", knjson::Value(L"ContextUnavailable"));
+                    discoveryComplete = false;
+                }
                 continue;
             }
             WalkBudget probe;
@@ -128,7 +212,9 @@ void CollectBfeMetadata(Ctx &ctx, const kncore::TargetArchitecture &architecture
             probe.Deadline = budget.Deadline;
             BfeProcessReader candidateMemory(ctx.Session, translate);
             BfeReader candidateRead(candidateMemory, probe);
-            const auto base = FindBfeModule(candidateRead, *peb);
+            PolicyStoreModules modules;
+            const auto priorTranslation = translationTime;
+            const auto base = FindBfeModule(candidateRead, *peb, checkPolicyStore ? &modules : nullptr);
             if (!base)
             {
                 if (WfpTerminalRead(probe.Report.State))
@@ -136,8 +222,42 @@ void CollectBfeMetadata(Ctx &ctx, const kncore::TargetArchitecture &architecture
                     budget.Stop(probe.Report.State, L"BfeProcessReadStopped");
                     break;
                 }
-                discoveryComplete = false;
+                if (!read.Check())
+                {
+                    break;
+                }
+                if (probe.Report.Collected.StopReason == L"BfeUnreadableMemory")
+                {
+                    missingLoaders.insert(candidate.Eprocess);
+                }
+                else
+                {
+                    analysis.Set(L"bfeLoaderFailure", knjson::Value(probe.Report.Collected.StopReason));
+                    discoveryComplete = false;
+                }
                 continue;
+            }
+            completedTranslation += translationTime - priorTranslation;
+            if (!discovery.CompleteProbe(completedTranslation))
+            {
+                break;
+            }
+            exclusions.Record(key, base, checkPolicyStore ? &modules : nullptr);
+            if (checkPolicyStore)
+            {
+                policyProbes += modules.Complete;
+                if (!modules.Complete)
+                {
+                    missingLoaders.insert(candidate.Eprocess);
+                }
+                if (modules.Store)
+                {
+                    policyStores.insert(candidate.Eprocess);
+                }
+                if (modules.Service)
+                {
+                    policyServices.insert(candidate.Eprocess);
+                }
             }
             if (*base != 0)
             {
@@ -149,11 +269,91 @@ void CollectBfeMetadata(Ctx &ctx, const kncore::TargetArchitecture &architecture
                 process = candidate.Eprocess;
                 pid = candidate.Pid;
                 module = *base;
+                processDtb = activeDtb;
             }
         }
+        RecordWfpTime(analysis, L"bfeLoaderMilliseconds", loaderStart);
+        translation.Report(analysis);
+        analysis.Set(L"bfeLoaderReused", knjson::Value(std::to_wstring(reused)));
+        analysis.Set(L"bfeLoaderGaps", knjson::Value(std::to_wstring(missingLoaders.size())));
+        analysis.Set(L"bfeLoaderTranslations", knjson::Value(std::to_wstring(translations)));
+        analysis.Set(L"bfeLoaderTranslationMilliseconds", knjson::Value(std::to_wstring(
+            std::chrono::duration_cast<std::chrono::milliseconds>(translationTime).count())));
+        analysis.Set(L"bfeLoaderContextMilliseconds", knjson::Value(std::to_wstring(
+            std::chrono::duration_cast<std::chrono::milliseconds>(contextTime).count())));
         if (budget.Stopped)
         {
             break;
+        }
+        if (!missingLoaders.empty() && process && discoveryComplete)
+        {
+            const auto mapStart = Clock::now();
+            ResourceLayout mappings;
+            knengine::SessionStatus status = {};
+            ctx.Session.QueryStatus(&status);
+            if (!status.Stopped || !LoadResourceLayout(layout, mappings))
+            {
+                budget.Stop(Status::Unavailable, L"BfeServiceMappingLayoutUnavailable");
+                break;
+            }
+            const std::set<std::wstring> names{L"svchost.exe", L"ntdll.dll", L"bfe.dll", L"ipsecsvc.dll",
+                                               L"polstore.dll", L"polstore.dll.mui"};
+            ResourceMemory memory(ctx.Session, architecture, budget);
+            const auto exited = layout.Field(L"nt", L"_EPROCESS", L"ExitTime");
+            const auto active = layout.Field(L"nt", L"_EPROCESS", L"ActiveThreads");
+            const auto handles = layout.Field(L"nt", L"_EPROCESS", L"ObjectTable");
+            size_t confirmed = 0;
+            for (const auto host : missingLoaders)
+            {
+                // Retained control areas must not suppress a second host's mappings.
+                ResourceMappingCatalog catalog(memory, mappings);
+                const bool complete = catalog.Scan(host, names);
+                // Exited services can remain linked with a stale PEB. An empty
+                // tree alone cannot distinguish this from missing evidence.
+                if (complete && catalog.Nodes == 0 && host != process && exited && exited->Size == 8 &&
+                    active && active->Size == 4 && handles && handles->Size == 8)
+                {
+                    const auto row = std::find_if(processes.begin(), processes.end(), [host](const ProcRow &item)
+                    {
+                        return item.Eprocess == host;
+                    });
+                    if (row != processes.end() && row->CreateTimeKnown &&
+                        RetiredServiceHost(row->CreateTime, ReadField(setup, host, exited), ReadField(setup, host, active),
+                                           ReadField(setup, host, handles), ReadField(setup, host, mappings.Fields.at(L"root"))))
+                    {
+                        retiredHosts.insert(host);
+                        continue;
+                    }
+                }
+                const auto verified = CheckServiceMappings(catalog.Mappings, complete, host, host == process ? module : 0);
+                if (!verified)
+                {
+                    analysis.Set(L"bfeLoaderFailure", knjson::Value(complete ? L"MappingIdentityUnconfirmed" :
+                        memory.Error.empty() ? L"MappingScanIncomplete" : memory.Error));
+                    discoveryComplete = false;
+                    break;
+                }
+                ++confirmed;
+                if (checkPolicyStore)
+                {
+                    if (verified->Store)
+                    {
+                        policyStores.insert(host);
+                    }
+                    if (verified->Service)
+                    {
+                        policyServices.insert(host);
+                    }
+                }
+            }
+            RecordWfpTime(analysis, L"bfeServiceMappingMilliseconds", mapStart);
+            analysis.Set(L"bfeRetiredHosts", knjson::Value(std::to_wstring(retiredHosts.size())));
+            analysis.Set(L"bfeServiceMappingChecks", knjson::Value(std::to_wstring(confirmed)));
+            analysis.Set(L"bfeServiceMappingReads", knjson::Value(std::to_wstring(memory.Reads)));
+            if (budget.Stopped)
+            {
+                break;
+            }
         }
         if (process == 0 || !discoveryComplete)
         {
@@ -165,28 +365,76 @@ void CollectBfeMetadata(Ctx &ctx, const kncore::TargetArchitecture &architecture
             budget.Stop(Status::Unavailable, L"BfeProcessContextFailed");
             break;
         }
-        if (!VerifyBfeImage(read, module))
+        activeDtb = processDtb;
+        ResourceLayout imageLayout;
+        ResourceMemory imageMemory(ctx.Session, architecture, budget);
+        SectionFileReader imageFile(imageMemory, imageLayout);
+        bool imageOpened = false;
+        BfeIdentitySource identity(processMemory, module, [&]() -> ByteReader *
         {
-            break;
-        }
-        profileVerified = true;
-        const auto manager = read.Integer(module + 0xf6770);
-        if (!manager)
-        {
-            break;
-        }
-        for (const auto type : {0u, 2u, 3u, 4u, 5u})
-        {
-            std::vector<BfeRecord> tableRecords;
-            if (!ReadBfeTable(read, architecture, module, *manager, type, tableRecords))
+            if (!imageOpened)
             {
-                break;
+                knengine::SessionStatus status = {};
+                ctx.Session.QueryStatus(&status);
+                if (!status.Stopped || !LoadResourceLayout(layout, imageLayout))
+                {
+                    return nullptr;
+                }
+                ResourceMappingCatalog files(imageMemory, imageLayout);
+                if (!files.Scan(process, {L"bfe.dll"}) || files.Mappings.size() != 1)
+                {
+                    return nullptr;
+                }
+                const auto &file = files.Mappings.front();
+                if (file.Process != process || file.Address != module || !imageFile.Initialize(file))
+                {
+                    return nullptr;
+                }
+                imageOpened = true;
             }
-            records.insert(records.end(), std::make_move_iterator(tableRecords.begin()), std::make_move_iterator(tableRecords.end()));
+            return &imageFile;
+        });
+        BfeReader checked(identity, budget);
+        const bool imageVerified = VerifyBfeImage(checked, module);
+        analysis.Set(L"bfeImageSectionReads", knjson::Value(std::to_wstring(identity.SectionReads)));
+        if (identity.MissingRva)
+        {
+            analysis.Set(L"bfeImageMissingRva", knjson::Value(Hex(*identity.MissingRva)));
+            analysis.Set(L"bfeImageSectionError", knjson::Value(imageFile.Error.empty() ? imageMemory.Error : imageFile.Error));
+        }
+        if (!imageVerified || !discovery.BeginTables())
+        {
+            break;
+        }
+        if (eligible && sameStop())
+        {
+            excludedHosts.Set(exclusions, stamp);
+        }
+        read.Build3501 = checked.Build3501;
+        RecordWfpTime(analysis, L"bfeDiscoveryMilliseconds", discoveryStart);
+        const auto tableStart = std::chrono::steady_clock::now();
+        profileVerified = read.Profile();
+        const auto manager = read.Integer(module + read.ManagerRva());
+        processMemory.GroupReads = true;
+        const bool tablesRead = manager && ReadSelectedBfeTables(read, architecture, module, *manager, selection, runtime, records);
+        if (!read.MissingPages.empty())
+        {
+            auto pages = knjson::Value::MakeArray();
+            for (const auto page : read.MissingPages)
+            {
+                pages.Push(knjson::Value(Hex(page)));
+            }
+            analysis.Set(L"bfeUnreadablePages", pages);
+        }
+        if (!tablesRead)
+        {
+            break;
         }
         if (!budget.Stopped)
         {
-            const auto finalManager = read.Integer(module + 0xf6770);
+            read.BeforeRecheck();
+            const auto finalManager = read.Integer(module + read.ManagerRva());
+            analysis.Set(L"bfeBlockHits", knjson::Value(std::to_wstring(processMemory.BlockHits)));
             if (!finalManager || finalManager != manager)
             {
                 if (!budget.Stopped)
@@ -198,6 +446,8 @@ void CollectBfeMetadata(Ctx &ctx, const kncore::TargetArchitecture &architecture
         }
         if (!budget.Stopped)
         {
+            RecordWfpTime(analysis, L"bfeTableMilliseconds", tableStart);
+            const auto resourceStart = std::chrono::steady_clock::now();
             ResourceLayout resourceLayout;
             knengine::SessionStatus resourceStatus = {};
             ctx.Session.QueryStatus(&resourceStatus);
@@ -207,6 +457,22 @@ void CollectBfeMetadata(Ctx &ctx, const kncore::TargetArchitecture &architecture
                 resources.Cancelled = budget.Cancelled;
                 ResourceMemory resourceMemory(ctx.Session, architecture, resources);
                 std::vector<uint64_t> owners{process};
+                if (checkPolicyStore)
+                {
+                    analysis.Set(L"policyStoreLoaderProbes", knjson::Value(std::to_wstring(policyProbes)));
+                    analysis.Set(L"policyStoreLoaderHosts", knjson::Value(std::to_wstring(policyStores.size())));
+                    analysis.Set(L"policyServiceLoaderHosts", knjson::Value(std::to_wstring(policyServices.size())));
+                    for (const auto hosts : {&policyStores, &policyServices})
+                    {
+                        for (const auto host : *hosts)
+                        {
+                            if (std::find(owners.begin(), owners.end(), host) == owners.end())
+                            {
+                                owners.push_back(host);
+                            }
+                        }
+                    }
+                }
                 for (const auto &candidate : processes)
                 {
                     if (_wcsicmp(candidate.Image.c_str(), L"services.exe") == 0)
@@ -214,16 +480,25 @@ void CollectBfeMetadata(Ctx &ctx, const kncore::TargetArchitecture &architecture
                         owners.push_back(candidate.Eprocess);
                     }
                 }
+                const size_t policyOwners = checkPolicyStore && policyProbes + missingLoaders.size() == candidates && policyStores.empty() &&
+                    !policyServices.empty() ? owners.size() : 0;
                 for (const auto &candidate : processes)
                 {
-                    if (candidate.Eprocess != process && _wcsicmp(candidate.Image.c_str(), L"svchost.exe") == 0)
+                    if (candidate.Eprocess != process && !retiredHosts.contains(candidate.Eprocess) && !policyStores.contains(candidate.Eprocess) &&
+                        !policyServices.contains(candidate.Eprocess) && _wcsicmp(candidate.Image.c_str(), L"svchost.exe") == 0)
                     {
                         owners.push_back(candidate.Eprocess);
                     }
                 }
-                ResolveBfeResources(resourceMemory, resourceLayout, owners, records, analysis);
-                analysis.Set(L"resourceState", knjson::Value(StatusName(resources.Report.State)));
-                analysis.Set(L"resourceReason", knjson::Value(resources.Report.Collected.StopReason));
+                const BfeResourceScope scope(selection, runtime, records);
+                ResolveBfeResources(resourceMemory, resourceLayout, owners, records, analysis, &scope, policyOwners,
+                                    wfp3501 && read.Build3501);
+                resources.Complete();
+                RecordWfpTime(analysis, L"resourceMilliseconds", resourceStart);
+                const bool substituted = resources.Report.State == Status::Success &&
+                    analysis.Get(L"displayComplete").AsBool(false) && !analysis.Get(L"localizationComplete").AsBool(true);
+                analysis.Set(L"resourceState", knjson::Value(substituted ? L"Fallback" : StatusName(resources.Report.State)));
+                analysis.Set(L"resourceReason", knjson::Value(substituted ? L"ProviderDisplayFallback" : resources.Report.Collected.StopReason));
                 if (WfpTerminalRead(resources.Report.State))
                 {
                     budget.Stop(resources.Report.State, resources.Report.Collected.StopReason.c_str());
@@ -240,6 +515,11 @@ void CollectBfeMetadata(Ctx &ctx, const kncore::TargetArchitecture &architecture
     {
         budget.Stop(Status::InternalFault, L"BfeContextRestoreFailed");
     }
+    if ((reused || translated) && !budget.Stopped && !sameStop())
+    {
+        records.clear();
+        budget.Stop(Status::StaleContext, L"BfeLoaderSnapshotChanged");
+    }
     if (!budget.Stopped && budget.Report.Collected.Unknown != 0)
     {
         budget.Stop(Status::Partial, L"BfeTextUnavailable");
@@ -247,7 +527,7 @@ void CollectBfeMetadata(Ctx &ctx, const kncore::TargetArchitecture &architecture
     budget.Complete();
     analysis.Set(L"bfeState", knjson::Value(StatusName(budget.Report.State)));
     analysis.Set(L"bfeReason", knjson::Value(budget.Report.Collected.StopReason));
-    analysis.Set(L"bfeProfile", profileVerified ? knjson::Value(BfeProfileId) : knjson::Value());
+    analysis.Set(L"bfeProfile", profileVerified ? knjson::Value(profileVerified) : knjson::Value());
     analysis.Set(L"bfeProcess", process ? knjson::Value(Hex(process)) : knjson::Value());
     analysis.Set(L"bfePid", process ? knjson::Value(std::to_wstring(pid)) : knjson::Value());
     analysis.Set(L"bfeRecords", knjson::Value(std::to_wstring(records.size())));
@@ -259,19 +539,14 @@ void CollectBfeMetadata(Ctx &ctx, const kncore::TargetArchitecture &architecture
 void ScanTargetWfp(Ctx &ctx)
 {
     using namespace kncore;
-    std::set<std::wstring> kinds(ctx.Args.begin() + 1, ctx.Args.end());
-    if (kinds.empty())
+    const auto selection = WfpSelection::Parse(std::span(ctx.Args).subspan(1));
+    if (!selection)
     {
-        kinds.insert(L"filters");
+        ctx.Out.Fail(Status::InvalidInput, L"[wfp] Unknown collection.");
+        return;
     }
-    for (const auto &kind : kinds)
-    {
-        if (kind != L"filters" && kind != L"callouts" && kind != L"providers" && kind != L"sublayers" && kind != L"layers")
-        {
-            ctx.Out.Fail(Status::InvalidInput, L"[wfp] Unknown collection.");
-            return;
-        }
-    }
+    const auto &kinds = selection->Kinds;
+    const bool runtimeCallouts = selection->RuntimeCallouts();
     WalkBudget budget;
     budget.MaxNodes = 131072;
     TargetArchitecture architecture;
@@ -282,9 +557,11 @@ void ScanTargetWfp(Ctx &ctx)
     CollectorWalk walk;
     CollectionReadGuard setup(ctx.Session, budget);
     knengine::LayoutResolver layout(ctx.Session, setup);
+    const auto runtimeStart = std::chrono::steady_clock::now();
     WfpReader read(ctx.Session, architecture, budget);
     uint64_t globalSymbol = 0;
     uint64_t keyRoot = 0;
+    std::optional<bool> current;
     do
     {
         for (const auto module : {L"NETIO", L"fwpkclnt", L"nt"})
@@ -303,20 +580,27 @@ void ScanTargetWfp(Ctx &ctx)
                 ctx.Out.AddLine(L"[wfp.profile] " + std::wstring(module) + L": " + reason + L"; " + layout.Diagnostic());
                 break;
             }
+            const bool matched3501 = Wfp3501(*identity, module);
+            if (current && *current != matched3501)
+            {
+                budget.Stop(Status::Unavailable, L"MixedWfpProfiles");
+                break;
+            }
+            current = matched3501;
             if (std::wstring_view(module) == L"NETIO")
             {
-                globalSymbol = identity->Base + 0x99a98;
+                globalSymbol = identity->Base + WfpRootRva(module, matched3501);
             }
             if (std::wstring_view(module) == L"fwpkclnt")
             {
-                keyRoot = identity->Base + 0x498a0;
+                keyRoot = identity->Base + WfpRootRva(module, matched3501);
             }
         }
         if (budget.Stopped)
         {
             break;
         }
-        budget.Report.LayoutProfile = WfpProfileId;
+        budget.Report.LayoutProfile = current.value_or(false) ? build3501::Wfp : WfpProfileId;
         budget.Report.Limitations.Push(knjson::Value(L"Filters/callouts are runtime inventory enriched from the target BFE service, not an effective packet verdict. BFE-only filters are counted separately. Provider context remains an opaque target pointer."));
         budget.Report.Limitations.Push(knjson::Value(L"BFE enrichment requires resident user pages in a unique svchost.exe hosting the verified bfe.dll. Indirect strings use target mapped PE/MUI resources with matching checksums; missing pages or mappings retain the original reference. No host localization or target page-in is performed. Absent and empty descriptions are distinct."));
         budget.Report.Limitations.Push(knjson::Value(L"Callout layer is reported only for a present runtime policy entry; registration-only slots can contain an unassigned zero layer. Condition values are bounded to 4096 bytes, 1024 conditions per filter."));
@@ -340,7 +624,7 @@ void ScanTargetWfp(Ctx &ctx)
             break;
         }
         std::map<uint32_t, WfpCallout> callouts;
-        const bool calloutsComplete = ReadWfpCallouts(read, table, capacity, keyTable, keyCapacity, layerCount, callouts);
+        const bool calloutsComplete = !runtimeCallouts || ReadWfpCallouts(read, table, capacity, keyTable, keyCapacity, layerCount, callouts);
         if (kinds.contains(L"callouts"))
         {
             for (const auto &[id, callout] : callouts)
@@ -383,14 +667,16 @@ void ScanTargetWfp(Ctx &ctx)
             }, physicalNodes, otherNodes);
         }
         auto analysis = knjson::Value::MakeObject();
+        RecordWfpTime(analysis, L"runtimeMilliseconds", runtimeStart);
         analysis.Set(L"scope", knjson::Value(L"DebugTargetRuntime"));
         analysis.Set(L"filterCount", kinds.contains(L"filters") ? knjson::Value(std::to_wstring(filters)) : knjson::Value());
-        analysis.Set(L"calloutCount", knjson::Value(std::to_wstring(callouts.size())));
+        analysis.Set(L"layerCount", knjson::Value(std::to_wstring(layerCount)));
+        analysis.Set(L"calloutCount", !runtimeCallouts ? knjson::Value() : knjson::Value(std::to_wstring(callouts.size())));
         analysis.Set(L"calloutCapacity", knjson::Value(std::to_wstring(capacity)));
         analysis.Set(L"hashNodes", knjson::Value(std::to_wstring(physicalNodes)));
         analysis.Set(L"otherNamespaceNodes", knjson::Value(std::to_wstring(otherNodes)));
         analysis.Set(L"filterNamespace", knjson::Value(std::to_wstring(nameSpace)));
-        ctx.Out.AddLine(L"[wfp.runtime] filters=" + (kinds.contains(L"filters") ? std::to_wstring(filters) : L"not-requested") + L" callouts=" + std::to_wstring(callouts.size()) +
+        ctx.Out.AddLine(L"[wfp.runtime] filters=" + (kinds.contains(L"filters") ? std::to_wstring(filters) : L"not-requested") + L" callouts=" + (!runtimeCallouts ? L"not-requested" : std::to_wstring(callouts.size())) +
                         L" hashNodes=" + std::to_wstring(physicalNodes) + L" otherNamespaces=" + std::to_wstring(otherNodes));
         if (!budget.Stopped)
         {
@@ -411,7 +697,7 @@ void ScanTargetWfp(Ctx &ctx)
             bfeBudget.Cancelled = budget.Cancelled;
             bfeBudget.MaxNodes = 65536;
             std::vector<BfeRecord> records;
-            CollectBfeMetadata(ctx, architecture, bfeBudget, records, analysis);
+            CollectBfeMetadata(ctx, architecture, bfeBudget, records, analysis, *selection, budget.Report.Rows, current.value_or(false));
             const bool complete = bfeBudget.Report.Collected.Complete;
             budget.Report.Collected.Expected += bfeBudget.Report.Collected.Expected;
             budget.Report.Collected.Visited += bfeBudget.Report.Collected.Visited;
@@ -421,7 +707,7 @@ void ScanTargetWfp(Ctx &ctx)
             budget.Report.Collected.Unreadable += bfeBudget.Report.Collected.Unreadable;
             if (!analysis.Get(L"bfeProfile").IsNull())
             {
-                budget.Report.LayoutProfile += L";" + std::wstring(BfeProfileId);
+                budget.Report.LayoutProfile += L";" + analysis.Get(L"bfeProfile").AsString(L"");
             }
             auto enriched = knjson::Value::MakeArray();
             uint64_t matched = 0;
@@ -460,7 +746,7 @@ void ScanTargetWfp(Ctx &ctx)
             }
             budget.Report.Rows = enriched;
             analysis.Set(L"bfeMatchedRows", knjson::Value(std::to_wstring(matched)));
-            analysis.Set(L"bfeFilterCount", knjson::Value(std::to_wstring(managementFilters)));
+            analysis.Set(L"bfeFilterCount", !selection->NeedsTable(5) ? knjson::Value() : knjson::Value(std::to_wstring(managementFilters)));
             analysis.Set(L"bfeFiltersWithoutRuntimeMatch", kinds.contains(L"filters") && complete ?
                          knjson::Value(std::to_wstring(managementFilters - matchedFilters)) : knjson::Value());
             if (!complete || mismatch)
@@ -469,14 +755,40 @@ void ScanTargetWfp(Ctx &ctx)
                 budget.Stop(WfpTerminalRead(state) ? state : Status::Partial,
                             mismatch ? L"BfeRuntimeIdentityMismatch" : L"BfeMetadataIncomplete");
             }
-            if (!budget.Stopped && analysis.Get(L"resourceState").AsString(L"Success") != L"Success")
+            const auto &coverage = budget.Report.Collected;
+            const bool inventoried = !budget.Stopped && coverage.Unknown == 0 && coverage.Unreadable == 0 &&
+                coverage.Visited == coverage.Expected && coverage.Read == coverage.Visited;
+            analysis.Set(L"inventoryComplete", knjson::Value(inventoried));
+            const auto resourceState = analysis.Get(L"resourceState").AsString(L"");
+            const bool profiled = !analysis.Get(L"resourceProfileResolved").IsNull();
+            if (profiled)
+            {
+                budget.Report.Limitations.Push(knjson::Value(L"GuestMuiProfile uses 5013 and 5014 from the captured 28000.3501 "
+                    L"ko-KR polstore.dll pair. The target mapping was unavailable. File hashes and lookup states are retained."));
+                ctx.Out.AddLine(L"[wfp.resources] target=" + analysis.Get(L"resourceTargetResolved").AsString(L"0") +
+                                L" guestMuiProfile=" + analysis.Get(L"resourceProfileResolved").AsString(L"0"));
+            }
+            if (analysis.Get(L"resourceFallbacks").AsString(L"0") != L"0")
+            {
+                budget.Report.Limitations.Push(knjson::Value(profiled ?
+                    L"SdkProviderKey identifies the app isolation provider for the empty BFE slot. The raw reference is retained." :
+                    L"Provider display uses verified SDK or target identities where native strings are unavailable. "
+                    L"TargetProviderIdentity is a generated description. Raw references and errors are retained."));
+            }
+            if (!budget.Stopped && (!analysis.Get(L"displayComplete").AsBool(false) ||
+                                    (resourceState != L"Success" && resourceState != L"Fallback")))
             {
                 budget.Stop(Status::Partial, L"BfeResourceUnavailable");
+                budget.Report.Limitations.Push(knjson::Value(L"Unresolved display resources retain their raw references. "
+                    L"SdkProviderKey and TargetServiceName are provider labels, not localized resource strings."));
             }
             ctx.Out.AddLine(L"[wfp.bfe] records=" + std::to_wstring(records.size()) + L" matched=" + std::to_wstring(matched) +
                             L" state=" + StatusName(bfeBudget.Report.State) + L" reason=" + bfeBudget.Report.Collected.StopReason);
+            ctx.Out.AddLine(L"[wfp.resources] providerLabels=" + analysis.Get(L"providerFallbackLabels").AsString(L"0") +
+                            L" inventoryComplete=" + (inventoried ? L"true" : L"false"));
             ctx.Out.AddLine(L"[wfp.resources] resolved=" + analysis.Get(L"resourceResolved").AsString(L"0") +
                             L" unresolved=" + analysis.Get(L"resourceUnresolved").AsString(L"Unknown") +
+                            L" fallbacks=" + analysis.Get(L"resourceFallbacks").AsString(L"0") +
                             L" state=" + analysis.Get(L"resourceState").AsString(L"Unavailable"));
         }
         budget.Report.Analysis = analysis;

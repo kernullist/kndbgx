@@ -25,7 +25,7 @@ Open **Library** or press **Ctrl+K**. Search by purpose, such as `callback`, cho
 
 The screenshots were captured on 2026-11-15 from the actual **0.2.0-preview.7** workspace connected to a Windows 11 x64 VMware guest. Host-only observations and synthetic file/decoder examples are labeled separately. Counts and addresses belong to those captures; use your own target's values. Kernel collectors and Data Model integration remain experimental; see [supported sessions and limits](docs/SUPPORT.md).
 
-`0.2.0-preview.10` adds evidence for manually mapped kernel images to `!mapper`. Each reported image shows the kernel records that point to it. The summary explains when the debugger's module list is too incomplete to establish ownership. The Memory view also shows PTE attributes and can export a dump from a selected cell. [Driver history](docs/UX.md#inspect-driver-history) · [Loading the extension in WinDbg](docs/WINDBG-LOAD.md)
+`0.2.0-preview.11` adds matched Windows 28000.3501 profiles and repairs incomplete kernel collector results. Remote `!wfp` resolves selected names and descriptions, preserves resource provenance and reduces repeated address translation during the first service-host scan. Driver and minifilter collection, `!mapper` and `!payload` also avoid unnecessary debugger work. Missing target data remains explicit. [Supported builds and limits](docs/SUPPORT.md) · [Driver investigation](docs/DRIVER_INVESTIGATION.ko.md) · [Loading the extension in WinDbg](docs/WINDBG-LOAD.md)
 
 ![Finding callback-related tasks in the command palette](docs/screenshots/command-palette.png)
 

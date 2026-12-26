@@ -6,6 +6,32 @@
 
 namespace kncore
 {
+// Bulk inventories can fan out to hundreds of PDB downloads after the walk has ended.
+inline bool InventorySymbolsOnly(std::wstring_view command)
+{
+    return command == L"!driver" || command == L"!minifilter" || command == L"!ssdt" ||
+           command == L"!hal" || command == L"!callbacks" || command == L"!wfp";
+}
+
+inline bool AllowDeferredSymbol(std::wstring_view command, std::wstring_view field)
+{
+    return field != L"base" && !InventorySymbolsOnly(command);
+}
+
+// The first specific gap summarizes the walk. Keep every diagnostic in the result.
+inline std::wstring IncompleteWalkReason(const Result &report)
+{
+    for (const auto &row : report.Rows.Items())
+    {
+        const auto code = row.Get(L"unavailableReason").AsString(L"");
+        if (!code.empty())
+        {
+            return code;
+        }
+    }
+    return report.Collected.Unreadable != 0 ? L"UnreadableEntries" : L"FieldsOrOwnershipUnavailable";
+}
+
 inline std::wstring ModuleAddressLabel(std::wstring_view module, uint64_t offset)
 {
     return std::wstring(module) + (offset == 0 ? L"" : L"+" + Hex(offset));

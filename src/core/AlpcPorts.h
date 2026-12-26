@@ -11,13 +11,27 @@ inline constexpr auto AlpcTraversalTimeout = std::chrono::seconds(180);
 inline void StartAlpcTraversal(WalkBudget &budget, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now())
 {
     // Serial KD latency varies; all ports and names share one cancellable bound.
-    budget.StartTraversal(now, AlpcTraversalTimeout);
+    budget.StartTraversal(now, budget.Report.Consistency == L"stopped" ? std::chrono::seconds(420) : AlpcTraversalTimeout);
 }
 
 struct AlpcPortLayout
 {
     NamespaceLayout Names;
     std::optional<FieldInfo> Links, Communication, Owner, State, Initialized, Type, Connection, Server, Client;
+
+    std::optional<FieldInfo> Disconnected, Closed;
+    bool TaggedOwnerReleaseVerified = false;
+
+    bool Released(uint64_t state) const
+    {
+        const auto flag = [&](const std::optional<FieldInfo> &field, unsigned bit)
+        {
+            return field && State && field->Kind == FieldKind::Unsigned && field->Offset == State->Offset &&
+                   field->Size == 4 && field->BitOffset == bit && field->BitWidth == 1u &&
+                   field->ValidFor(0x1d8) && (state & (1u << bit)) != 0;
+        };
+        return (state & 1) && flag(Disconnected, 5) && flag(Closed, 6);
+    }
 
     bool Valid() const
     {
@@ -182,6 +196,7 @@ void CollectAlpcPorts(TargetReader &source, const TargetArchitecture &architectu
     uint64_t node = links[0];
     uint64_t named = 0;
     uint64_t unnamed = 0;
+    uint64_t released = 0;
     const auto pointer = [&](std::optional<uint64_t> value, bool allowNull = true) -> std::optional<uint64_t>
     {
         return value && ((allowNull && *value == 0) || (architecture.KernelPointer(*value) && *value % 8 == 0)) ? value : std::nullopt;
@@ -239,7 +254,8 @@ void CollectAlpcPorts(TargetReader &source, const TargetArchitecture &architectu
             continue;
         }
         ++budget.Report.Collected.Decoded;
-        const auto owner = pointer(BlockValue(record, 0x30, 8), false);
+        const auto rawOwner = BlockValue(record, 0x30, 8);
+        const auto owner = pointer(rawOwner, false);
         const auto communication = pointer(BlockValue(record, 0x28, 8));
         if (!state)
         {
@@ -250,7 +266,21 @@ void CollectAlpcPorts(TargetReader &source, const TargetArchitecture &architectu
             break;
         }
         const unsigned kind = state && (*state & 1) ? static_cast<unsigned>((*state >> 1) & 3) : 0;
-        const auto name = mask ? names.Resolve(body, static_cast<uint8_t>(*mask)) : AlpcName{};
+        const bool ownerReleased = rawOwner && (*rawOwner == 0 || (layout.TaggedOwnerReleaseVerified && (*rawOwner & 15) == 1)) &&
+                                   state && layout.Released(*state);
+        released += ownerReleased;
+        auto name = mask ? names.Resolve(body, static_cast<uint8_t>(*mask)) : AlpcName{};
+        if (ownerReleased && name.State == L"Unknown" && mask && (*mask & 2))
+        {
+            const auto offset = offsets[*mask & 3];
+            const auto header = body - layout.Names.Body->Offset;
+            if (offset >= layout.Names.NameInfoSize && header >= offset &&
+                KernelReadRange(architecture, header - offset, layout.Names.NameInfoSize) &&
+                ReadField(nameReads, header - offset, layout.Names.Parent) == 0ull)
+            {
+                name.State = L"Detached";
+            }
+        }
         if (!CheckWalkDeadline(budget))
         {
             break;
@@ -290,7 +320,9 @@ void CollectAlpcPorts(TargetReader &source, const TargetArchitecture &architectu
         }
         named += name.State == L"Named";
         unnamed += name.State == L"Unnamed";
-        if (!owner || !communication || !state || kind == 0 || name.State == L"Unknown" || !connection || !server || !client)
+        const bool incomplete = (!owner && !ownerReleased) || !communication || !state || kind == 0 ||
+                                name.State == L"Unknown" || !connection || !server || !client;
+        if (incomplete)
         {
             ++budget.Report.Collected.Unknown;
         }
@@ -305,6 +337,9 @@ void CollectAlpcPorts(TargetReader &source, const TargetArchitecture &architectu
                                   : knjson::Value());
         row.Set(L"portStateRaw", OptionalNumber(state, true));
         row.Set(L"ownerProcess", OptionalNumber(owner, true));
+        row.Set(L"ownerProcessRaw", OptionalNumber(rawOwner, true));
+        row.Set(L"ownerState", knjson::Value(ownerReleased ? L"ReleasedOnClose" : owner ? L"Present" : L"Unknown"));
+        row.Set(L"fieldsIncomplete", knjson::Value(incomplete));
         row.Set(L"communicationInfo", OptionalNumber(communication, true));
         row.Set(L"connectionPort", OptionalNumber(connection, true));
         row.Set(L"serverPort", OptionalNumber(server, true));
@@ -340,11 +375,12 @@ void CollectAlpcPorts(TargetReader &source, const TargetArchitecture &architectu
         budget.Stop(Status::Partial, L"AlpcPortFieldsUnavailable");
     }
     budget.Report.Analysis = knjson::Value::MakeObject();
+    budget.Report.Analysis.Set(L"releasedOwners", knjson::Value(std::to_wstring(released)));
     budget.Report.Analysis.Set(L"namedPorts", knjson::Value(std::to_wstring(named)));
     budget.Report.Analysis.Set(L"unnamedPorts", knjson::Value(std::to_wstring(unnamed)));
     budget.Report.Analysis.Set(L"nameDirectoriesRead", knjson::Value(std::to_wstring(names.DirectoriesRead())));
     budget.Report.Analysis.Set(L"traversalLimitMs", knjson::Value(std::to_wstring(
-        std::chrono::duration_cast<std::chrono::milliseconds>(AlpcTraversalTimeout).count())));
+        std::chrono::duration_cast<std::chrono::milliseconds>(budget.Deadline - begin).count())));
     budget.Report.Analysis.Set(L"communicationCacheHits", knjson::Value(std::to_wstring(communicationCacheHits)));
     budget.Report.Analysis.Set(L"communicationCacheEntries", knjson::Value(std::to_wstring(communicationCache.size())));
     for (const auto &[name, meter] : {std::pair(L"record", &recordReads), std::pair(L"state", &stateReads),

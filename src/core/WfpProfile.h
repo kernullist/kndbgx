@@ -6,6 +6,18 @@ namespace kncore
 {
 inline constexpr wchar_t WfpProfileId[] = L"WFP-28000.2952-NETIO-DE265633-FWPKCLNT-EACE892D";
 
+inline bool Wfp3501(const ModuleIdentity &identity, std::wstring_view module)
+{
+    return (module == L"nt" && build3501::Nt(identity)) ||
+           (module == L"NETIO" && build3501::Netio(identity)) ||
+           (module == L"fwpkclnt" && build3501::Fwpkclnt(identity));
+}
+
+inline uint32_t WfpRootRva(std::wstring_view module, bool current)
+{
+    return module == L"NETIO" ? (current ? 0x96ab8 : 0x99a98) : (current ? 0x48860 : 0x498a0);
+}
+
 inline bool WfpProfileIdentity(const ModuleIdentity &identity, std::wstring_view module)
 {
     if (module == L"nt")
@@ -69,16 +81,33 @@ inline std::span<const CallbackCodeWindow> WfpProfileWindows(std::wstring_view m
 template <typename Resolve>
 const wchar_t *VerifyWfpProfile(TargetReader &reader, const ModuleIdentity &identity, std::wstring_view module, Resolve resolve)
 {
-    if (!WfpProfileIdentity(identity, module))
+    const bool current = Wfp3501(identity, module);
+    if (!current && !WfpProfileIdentity(identity, module))
     {
         return L"NoMatchingWfpProfile";
     }
     const auto root = module == L"NETIO" ? L"gWfpGlobal" : L"gFwppCallouts";
-    if (module != L"nt" && resolve(root) != identity.Base + (module == L"NETIO" ? 0x99a98 : 0x498a0))
+    if (module != L"nt" && resolve(root) != identity.Base + WfpRootRva(module, current))
     {
         return L"WfpRootSymbolMismatch";
     }
-    for (const auto &window : WfpProfileWindows(module))
+    auto windows = WfpProfileWindows(module);
+    if (current)
+    {
+        if (module == L"NETIO")
+        {
+            windows = build3501::netio;
+        }
+        else if (module == L"fwpkclnt")
+        {
+            windows = build3501::fwpkclnt;
+        }
+        else
+        {
+            windows = build3501::kernelHash;
+        }
+    }
+    for (const auto &window : windows)
     {
         if (resolve(window.Symbol) != identity.Base + window.SymbolRva)
         {
@@ -86,7 +115,7 @@ const wchar_t *VerifyWfpProfile(TargetReader &reader, const ModuleIdentity &iden
         }
         const auto size = std::wcslen(window.Bytes) / 2;
         const auto rva = uint64_t(window.SymbolRva) + window.Offset;
-        if (size == 0 || size > 256 || rva >= identity.ImageSize || size > identity.ImageSize - rva)
+        if (std::wcslen(window.Bytes) % 2 != 0 || size == 0 || size > 256 || rva >= identity.ImageSize || size > identity.ImageSize - rva)
         {
             return L"WfpCodeRangeInvalid";
         }

@@ -177,7 +177,7 @@ class PeResources
         return result;
     }
 
-    std::optional<std::wstring> String(uint32_t id, uint32_t &language)
+    std::optional<std::wstring> String(uint32_t id, uint32_t &language, uint16_t *storedUnits = nullptr)
     {
         if (id > 65535)
         {
@@ -196,6 +196,7 @@ class PeResources
         }
         size_t offset = 0;
         std::optional<std::wstring> found;
+        uint16_t units = 0;
         for (uint32_t slot = 0; slot < 16; ++slot)
         {
             uint16_t length = 0;
@@ -216,6 +217,7 @@ class PeResources
                     Fail(L"ResourceStringInvalidUtf16");
                     return {};
                 }
+                units = length;
                 found = std::move(text);
             }
             offset += size_t(length) * 2;
@@ -226,6 +228,10 @@ class PeResources
             return {};
         }
         language = data->Language;
+        if (storedUnits)
+        {
+            *storedUnits = units;
+        }
         if (found && found->empty())
         {
             Fail(L"ResourceStringEmptyOrAbsent");

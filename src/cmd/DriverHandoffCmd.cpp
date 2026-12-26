@@ -1,5 +1,6 @@
 #include "IdaHandoff.h"
 #include "../core/ResultStore.h"
+#include "../core/ResultAddress.h"
 #include "../util/SnapshotStore.h"
 #include <algorithm>
 
@@ -38,7 +39,8 @@ void DriverHandoffCommand(Ctx &ctx)
     std::wstring note;
     for (size_t i = 1; i < ctx.Args.size(); ++i)
     {
-        if (ctx.Args[i] == L"/note")
+        if (_wcsicmp(ctx.Args[i].c_str(), L"/note") == 0 &&
+            (ctx.Request == nullptr || i >= ctx.Request->Quoted.size() || !ctx.Request->Quoted[i]))
         {
             if (i + 1 >= ctx.Args.size() || ctx.Args[i + 1].size() > 1024)
             {
@@ -50,7 +52,7 @@ void DriverHandoffCommand(Ctx &ctx)
         }
         positional.push_back(ctx.Args[i]);
     }
-    if (positional.size() < 4)
+    if (positional.size() < 4 || positional.size() > 5)
     {
         ctx.Out.Fail(kncore::Status::InvalidInput,
                      L"Expected <result-id> <row-index> <bindings.json> <capture-file> [module-file]");
@@ -69,6 +71,14 @@ void DriverHandoffCommand(Ctx &ctx)
         return;
     }
     const auto &selected = subject->Data.Rows.Items()[static_cast<size_t>(rowIndex)];
+    const auto &stamp = subject->Data.Stamp;
+    if (stamp.SessionId.empty() || !kncore::ResultHasTargetAddresses(subject->Data) || selected.Get(L"historical").AsBool(false) ||
+        (subject->Data.State != kncore::Status::Success && subject->Data.State != kncore::Status::Partial) ||
+        kncore::AddressFieldSpace(selected, L"address", L"virtual") != L"virtual")
+    {
+        ctx.Out.Fail(kncore::Status::InvalidInput, L"Select a virtual address from a valid target capture");
+        return;
+    }
     uint64_t address = 0;
     if (!handoff::ParseHexQuantity(selected.Get(L"baseAddress").AsString(L""), &address))
     {
@@ -79,8 +89,11 @@ void DriverHandoffCommand(Ctx &ctx)
         }
     }
 
+    std::vector<unsigned char> bindingsBytes;
+    std::wstring bindingsText;
     knjson::Value document;
-    if (!knutil::ReadArtifactJson(positional[2], document))
+    if (!knutil::ReadArtifact(positional[2], bindingsBytes, 1024 * 1024) || !knutil::StrictUtf8(bindingsBytes, bindingsText) ||
+        !knjson::Parse(bindingsText, &document))
     {
         ctx.Out.Fail(kncore::Status::IOError, L"Binding input is unavailable, not UTF-8 or exceeds 1 MiB");
         return;
@@ -110,17 +123,12 @@ void DriverHandoffCommand(Ctx &ctx)
         ctx.Out.Fail(kncore::Status::IOError, L"The selected capture file could not be hashed");
         return;
     }
-    const auto bindingsBytes = [&]()
+    const auto bindingsDigest = knutil::Sha256Bytes(bindingsBytes);
+    if (!handoff::IsDigest(bindingsDigest))
     {
-        std::vector<unsigned char> bytes;
-        return knutil::ReadArtifact(positional[2], bytes, 1024 * 1024) ? bytes : std::vector<unsigned char>();
-    }();
-    if (bindingsBytes.empty())
-    {
-        ctx.Out.Fail(kncore::Status::IOError, L"Binding input could not be read for its own digest");
+        ctx.Out.Fail(kncore::Status::IOError, L"Binding input could not be hashed");
         return;
     }
-    const auto bindingsDigest = knutil::Sha256Bytes(bindingsBytes);
     std::wstring moduleFileDigest;
     if (positional.size() > 4)
     {
@@ -134,10 +142,19 @@ void DriverHandoffCommand(Ctx &ctx)
     }
 
     // Module ranges of the same capture. A different capture cannot place this address.
+    // Keep the owners alive while consuming row pointers, even if the store evicts a result.
+    const auto retained = kncore::Results().List();
+    std::vector<const knjson::Value *> capturedRows;
     std::vector<ModuleRange> ranges;
-    for (const auto &stored : kncore::Results().List())
+    for (const auto &stored : retained)
     {
-        if (stored == nullptr || !(stored->Data.Stamp == subject->Data.Stamp))
+        if (stored == nullptr || stored->Data.Stamp != stamp ||
+            (stored->Data.State != kncore::Status::Success && stored->Data.State != kncore::Status::Partial))
+        {
+            continue;
+        }
+        capturedRows.push_back(&stored->Data.Rows);
+        if (stored->Data.CommandId != L"lm" || stored->Data.State != kncore::Status::Success || !stored->Data.Collected.Complete)
         {
             continue;
         }
@@ -154,7 +171,8 @@ void DriverHandoffCommand(Ctx &ctx)
             {
                 continue;
             }
-            ranges.push_back({base, size, row.Get(L"moduleIdentity").AsString(L"")});
+            ranges.push_back({base, size, row.Get(L"moduleIdentity").AsString(L""),
+                              row.Get(L"name").AsString(L""), row.Get(L"timestamp").AsString(L"")});
         }
     }
 
@@ -167,9 +185,21 @@ void DriverHandoffCommand(Ctx &ctx)
     }
 
     handoff::HandoffPlan plan;
+    const auto captureId = stamp.SessionId + L":" + std::to_wstring(stamp.TargetGeneration) + L":" + std::to_wstring(stamp.StopEpoch);
     if (unique)
     {
         plan = handoff::PlanHandoff(address, module, bindings, captureHash.Digest, moduleFileDigest);
+        if (plan.FileBound)
+        {
+            const auto &entry = document.Get(L"bindings").Items()[plan.BindingIndex];
+            const auto &id = bindings[plan.BindingIndex].CaptureId;
+            const auto &target = entry.Get(L"targetId");
+            if ((id != captureId && id != subject->Id) || (!target.IsNull() && target.AsString(L"") != stamp.SessionId))
+            {
+                plan.FileBound = false;
+                plan.Reason = L"CaptureIdentityMismatch";
+            }
+        }
         if (!plan.FileBound)
         {
             EmitGap(ctx, plan.Reason, handoff::FormatHexQuantity(address));
@@ -182,20 +212,17 @@ void DriverHandoffCommand(Ctx &ctx)
 
     // The capture's own reads are the evidence of what was acquired: a mapper candidate row
     // carries no bytes, so its result alone cannot show which ranges were read.
-    std::vector<const knjson::Value *> capturedRows;
-    for (const auto &stored : kncore::Results().List())
+    bool truncated = false;
+    auto rangesRead = handoff::AcquiredRangesOf(capturedRows, &truncated);
+    if (truncated)
     {
-        if (stored == nullptr || !(stored->Data.Stamp == subject->Data.Stamp))
-        {
-            continue;
-        }
-        capturedRows.push_back(&stored->Data.Rows);
+        EmitGap(ctx, L"AcquiredRangeLimit", L"Only the first 64 merged virtual memory ranges are exported");
     }
-    const auto rangesRead = handoff::AcquiredRangesOf(capturedRows);
     std::wstring rangeProblem;
     if (!handoff::ValidateReadRanges(rangesRead, &rangeProblem))
     {
         EmitGap(ctx, rangeProblem, L"Acquired byte ranges were rejected");
+        rangesRead.clear();
     }
     if (rangesRead.empty())
     {
@@ -218,7 +245,7 @@ void DriverHandoffCommand(Ctx &ctx)
     summary.Set(L"address", knjson::Value(handoff::FormatHexQuantity(address)));
     summary.Set(L"moduleBase", unique ? knjson::Value(handoff::FormatHexQuantity(module.Base)) : knjson::Value());
     summary.Set(L"imageSize", unique ? knjson::Value(handoff::FormatHexQuantity(module.Size)) : knjson::Value());
-    summary.Set(L"moduleIdentity", module.Identity.empty() ? knjson::Value() : knjson::Value(module.Identity));
+    summary.Set(L"moduleIdentity", !unique || module.Identity.empty() ? knjson::Value() : knjson::Value(module.Identity));
     summary.Set(L"fileBound", knjson::Value(plan.FileBound));
     summary.Set(L"rva", plan.FileBound ? knjson::Value(handoff::FormatHexQuantity(plan.Rva)) : knjson::Value());
     summary.Set(L"fileSha256", plan.FileBound ? knjson::Value(moduleFileDigest) : knjson::Value());
@@ -239,7 +266,7 @@ void DriverHandoffCommand(Ctx &ctx)
     auto handoffDoc = knjson::Value::MakeObject();
     handoffDoc.Set(L"schema", knjson::Value(L"kndbgx.ida-handoff.v1"));
     handoffDoc.Set(L"captureId", knjson::Value(plan.FileBound ? bindings[plan.BindingIndex].CaptureId
-                                                              : subject->Data.Stamp.SessionId));
+                                                              : captureId));
     handoffDoc.Set(L"observedAt", knjson::Value());
     handoffDoc.Set(L"address", knjson::Value(handoff::FormatHexQuantity(address)));
     auto rangeArray = knjson::Value::MakeArray();
@@ -280,15 +307,11 @@ void DriverHandoffCommand(Ctx &ctx)
     }
     ctx.Out.AddLine(L"[driver-handoff] address=" + handoff::FormatHexQuantity(address) +
                     L" fileBound=" + (plan.FileBound ? std::wstring(L"true") : std::wstring(L"false")) + L" decision=" + plan.Reason);
-    if (!result.Collected.Complete && result.State == kncore::Status::Success)
-    {
-        result.State = kncore::Status::Partial;
-    }
     result.Collected.Complete = result.Collected.Unknown == 0 && result.State == kncore::Status::Success;
+    result.Collected.StopReason = result.Collected.Complete ? L"EndOfHandoff" : L"UnboundCandidateOrMissingInput";
     if (!result.Collected.Complete && result.State == kncore::Status::Success)
     {
         result.State = kncore::Status::Partial;
-        result.Collected.StopReason = L"UnboundCandidateOrMissingInput";
     }
 }
 } // namespace kncmd

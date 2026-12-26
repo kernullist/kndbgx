@@ -19,6 +19,7 @@
 #include "../core/ScannerRules.h"
 #include "../core/UiLifecycle.h"
 #include "../core/Mutation.h"
+#include "../core/PeResources.h"
 #include "../util/Text.h"
 #include "../util/FileReader.h"
 
@@ -549,6 +550,64 @@ void CheckJobs(HMODULE extension, IDebugClient *client, Capture *capture)
     watchdog.get();
 }
 
+// Inspect an explicitly provided file pair without loading either module.
+// A matching MUI pair alone cannot establish which machine supplied it.
+int ProbeWfpResources(const wchar_t *basePath, const wchar_t *muiPath)
+{
+    const auto module = std::filesystem::path(basePath).filename().wstring();
+    const auto satellite = std::filesystem::path(muiPath).filename().wstring();
+    const bool bfe = _wcsicmp(module.c_str(), L"bfe.dll") == 0;
+    if ((!bfe && _wcsicmp(module.c_str(), L"polstore.dll") != 0) ||
+        _wcsicmp(satellite.c_str(), (module + L".mui").c_str()) != 0)
+    {
+        std::fprintf(stderr, "Expected bfe.dll or polstore.dll and its matching .mui file\n");
+        return 2;
+    }
+    knutil::FileReader baseFile(basePath, true);
+    knutil::FileReader muiFile(muiPath, true);
+    kncore::PeResources base(baseFile);
+    kncore::PeResources mui(muiFile);
+    if (!baseFile.IsOpen() || !muiFile.IsOpen() || !base.Initialize() || !mui.Initialize())
+    {
+        std::fprintf(stderr, "Cannot read the PE resource pair\n");
+        return 1;
+    }
+    const auto neutral = base.Mui();
+    const auto localized = mui.Mui();
+    if (!neutral || !localized || neutral->Type != 0x11 || localized->Type != 0x12 ||
+        neutral->Checksums != localized->Checksums)
+    {
+        std::fprintf(stderr, "Invalid or mismatched MUI configurations\n");
+        return 1;
+    }
+    const auto locale = LocaleNameToLCID(localized->Language.c_str(), 0);
+    auto result = knjson::Value::MakeObject();
+    result.Set(L"source", knjson::Value(L"ExplicitFilePair"));
+    result.Set(L"targetVerified", knjson::Value(false));
+    result.Set(L"module", knjson::Value(module));
+    result.Set(L"language", knjson::Value(localized->Language));
+    const auto ids = bfe ? std::array{1217u, 1224u} : std::array{5013u, 5014u};
+    for (const auto id : ids)
+    {
+        uint32_t language = 0;
+        uint16_t units = 0;
+        const auto text = mui.String(id, language, &units);
+        if (locale == 0 || LANGIDFROMLCID(locale) != language ||
+            (!text && (mui.Error != L"ResourceStringEmptyOrAbsent" || units != 0)))
+        {
+            std::fprintf(stderr, "Missing, invalid or inconsistent resource %u\n", id);
+            return 1;
+        }
+        auto slot = knjson::Value::MakeObject();
+        slot.Set(L"storedUnits", knjson::Value(std::to_wstring(units)));
+        slot.Set(L"state", knjson::Value(text ? L"Text" : L"EmptySlot"));
+        slot.Set(L"value", text ? knjson::Value(*text) : knjson::Value());
+        result.Set(std::to_wstring(id), slot);
+    }
+    std::printf("%s\n", knutil::WideToUtf8(result.Write()).c_str());
+    return 0;
+}
+
 int ProbePdb(const wchar_t *path, const wchar_t *guid, const wchar_t *age, const wchar_t *requestedType = nullptr)
 {
     GUID expected = {};
@@ -1023,6 +1082,15 @@ void CheckUiFailures(HWND window)
 
 int wmain(int argc, wchar_t **argv)
 {
+    if (argc >= 2 && wcscmp(argv[1], L"--wfp-resources") == 0)
+    {
+        if (argc != 4)
+        {
+            std::fprintf(stderr, "usage: engine-test --wfp-resources <module.dll> <module.dll.mui>\n");
+            return 2;
+        }
+        return ProbeWfpResources(argv[2], argv[3]);
+    }
     const bool deferredProbe = argc == 5 && wcscmp(argv[1], L"--deferred-symbols") == 0;
     if (deferredProbe)
     {
@@ -1544,6 +1612,45 @@ int wmain(int argc, wchar_t **argv)
             Check(SUCCEEDED(memory->ReadVirtual(fixture, original, 3, &transferred)) && transferred == 3 && original[0] == 0x31 &&
                       original[1] == 0x31,
                   "host.owned-mutation-fixture");
+            // All writes target disjoint bytes inside the test process's own KnFixtureBytes.
+            struct WriteCase
+            {
+                const wchar_t *Command;
+                const wchar_t *Operands;
+                const char *Test;
+            };
+            ULONG64 location = fixture + 1024;
+            for (const auto &item : {WriteCase{L"f", L" L8 01 02 03 04 05 06 07 08", "host.owned-fill-roundtrip"},
+                                     WriteCase{L"eb", L" 01 02 03 04 05 06 07 08", "host.owned-eb-roundtrip"},
+                                     WriteCase{L"ew", L" 0201 0403 0605 0807", "host.owned-ew-roundtrip"},
+                                     WriteCase{L"ed", L" 04030201 08070605", "host.owned-ed-roundtrip"},
+                                     WriteCase{L"eq", L" 0807060504030201", "host.owned-eq-roundtrip"}})
+            {
+                std::array<unsigned char, 10> observed = {};
+                const auto inspect = [&]()
+                {
+                    ULONG read = 0;
+                    return memory->ReadVirtual(location - 1, observed.data(), static_cast<ULONG>(observed.size()), &read) == S_OK &&
+                           read == observed.size();
+                };
+                const auto request = std::wstring(L"!kndbgx ") + item.Command + L" " + kncore::Hex(location) + item.Operands;
+                const auto confirm = PrepareCommandPlan(control.Get(), capture.Get(), request);
+                const std::array<unsigned char, 10> initial = {};
+                const std::array<unsigned char, 10> expected = {0, 1, 2, 3, 4, 5, 6, 7, 8, 0};
+                Check(!confirm.empty() && inspect() && observed == initial &&
+                          RunCommand(control.Get(), capture.Get(), L"!kndbgx " + confirm, L"AppliedAndVerified") &&
+                          inspect() && observed == expected,
+                      item.Test);
+                location += 16;
+            }
+            for (const auto &[name, label] : {std::pair{L"!eb", "host.physical-write-refused-eb"},
+                                             std::pair{L"!ew", "host.physical-write-refused-ew"},
+                                             std::pair{L"!ed", "host.physical-write-refused-ed"},
+                                             std::pair{L"!eq", "host.physical-write-refused-eq"}})
+            {
+                const auto request = std::wstring(L"!kndbgx ") + name + L" 1 0";
+                Check(RunCommand(control.Get(), capture.Get(), request, L"Unsupported"), label);
+            }
             const auto approval = PrepareWrite(control.Get(), capture.Get(), fixture);
             memory->ReadVirtual(fixture, original, 3, &transferred);
             Check(!approval.empty() && original[0] == 0x31, "host.real-plan-does-not-write");

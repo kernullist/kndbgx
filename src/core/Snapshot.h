@@ -16,6 +16,66 @@ struct Snapshot
     std::map<std::wstring, knjson::Value> Collections;
 };
 
+inline void FinishModuleInventory(Result &inventory, uint64_t missingIdentities, uint64_t skippedIdentities)
+{
+    inventory.CommandId = L"lm";
+    inventory.Collected.Unknown += missingIdentities + skippedIdentities;
+    if (missingIdentities != 0 || skippedIdentities != 0)
+    {
+        inventory.Collected.Complete = false;
+        if (inventory.State == Status::Success)
+        {
+            inventory.State = Status::Partial;
+            inventory.Collected.StopReason = skippedIdentities != 0 ? L"ModuleIdentityBudget" : L"ModuleIdentityUnavailable";
+        }
+    }
+    if (!inventory.Analysis.IsObject())
+    {
+        inventory.Analysis = knjson::Value::MakeObject();
+    }
+    inventory.Analysis.Set(L"missingIdentities", knjson::Value(std::to_wstring(missingIdentities)));
+    inventory.Analysis.Set(L"skippedIdentities", knjson::Value(std::to_wstring(skippedIdentities)));
+}
+
+inline bool CompleteSnapshotCollection(const knjson::Value &item)
+{
+    const auto &coverage = item.Get(L"coverage");
+    return item.Get(L"status").AsString(L"") == L"Success" && coverage.Get(L"complete").AsBool(false) &&
+           coverage.Get(L"unknownEntries").AsString(L"") == L"0" && coverage.Get(L"unreadableEntries").AsString(L"") == L"0";
+}
+
+inline void SummarizeSnapshot(Result &saved, const Snapshot &snapshot, bool stable)
+{
+    auto gaps = knjson::Value::MakeArray();
+    for (const auto &[name, item] : snapshot.Collections)
+    {
+        const auto &coverage = item.Get(L"coverage");
+        if (CompleteSnapshotCollection(item))
+        {
+            continue;
+        }
+        auto gap = knjson::Value::MakeObject();
+        gap.Set(L"collector", knjson::Value(name));
+        gap.Set(L"status", item.Get(L"status"));
+        gap.Set(L"reason", coverage.Get(L"complete").AsBool(false) && item.Get(L"status").AsString(L"") == L"Success"
+                              ? knjson::Value(L"UnresolvedEntries") : coverage.Get(L"stopReason"));
+        gap.Set(L"unknownEntries", coverage.Get(L"unknownEntries"));
+        gap.Set(L"unreadableEntries", coverage.Get(L"unreadableEntries"));
+        gaps.Push(gap);
+    }
+    if (saved.State == Status::Success && (!stable || !gaps.Items().empty()))
+    {
+        saved.State = stable ? Status::Partial : Status::StaleContext;
+        saved.Collected.Complete = false;
+        saved.Collected.StopReason = stable ? L"SnapshotCollectorsIncomplete" : L"SnapshotContextChanged";
+        if (!saved.Analysis.IsObject())
+        {
+            saved.Analysis = knjson::Value::MakeObject();
+        }
+        saved.Analysis.Set(L"incompleteCollectors", gaps);
+    }
+}
+
 inline bool SnapshotLeaf(const std::wstring &name)
 {
     return !name.empty() && name.size() <= 64 && name.find(L"..") == std::wstring::npos &&

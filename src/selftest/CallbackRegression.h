@@ -304,10 +304,19 @@ template <typename Check> void RunCallbackRegression(Check check)
               epochs.Stamp().SymbolGeneration > stamp.SymbolGeneration && epochs.Stamp().ContextGeneration > stamp.ContextGeneration,
           "callbacks.engine-notifications-cross-thread-without-owner-exception");
     const auto beforeRefresh = epochs.Stamp();
+    const auto beforeMemory = epochs.MemoryGeneration();
     events.ChangeDebuggeeState(DEBUG_CDS_REFRESH, DEBUG_CDS_REFRESH_EVALUATE);
     events.ChangeDebuggeeState(DEBUG_CDS_REFRESH, DEBUG_CDS_REFRESH_EXECUTE);
     events.ChangeDebuggeeState(DEBUG_CDS_REFRESH, DEBUG_CDS_REFRESH_EXECUTECOMMANDFILE);
-    check(epochs.Stamp() == beforeRefresh, "callbacks.display-refresh-does-not-stale-results");
+    check(epochs.Stamp() == beforeRefresh && epochs.MemoryGeneration() == beforeMemory,
+          "callbacks.display-refresh-does-not-stale-results");
+    epochs.EnterWalk();
+    events.ChangeDebuggeeState(DEBUG_CDS_DATA, DEBUG_DATA_SPACE_PHYSICAL);
+    events.ChangeEngineState(DEBUG_CES_EXECUTION_STATUS, DEBUG_STATUS_GO);
+    events.SessionStatus(DEBUG_SESSION_ACTIVE);
+    epochs.LeaveWalk();
+    check(epochs.MemoryGeneration() == beforeMemory + 3 && epochs.Stamp() == beforeRefresh,
+          "callbacks.masked-data-resume-and-session-events-expire-memory-hints");
     events.ChangeDebuggeeState(DEBUG_CDS_REFRESH, DEBUG_CDS_REFRESH_SETSCOPE);
     check(epochs.Stamp().ContextGeneration > beforeRefresh.ContextGeneration, "callbacks.scope-refresh-still-invalidates-context");
     const auto beforeInternal = epochs.Stamp();

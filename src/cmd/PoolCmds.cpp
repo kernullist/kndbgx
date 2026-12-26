@@ -1,6 +1,8 @@
 #include "CollectorSupport.h"
 #include "PoolAcquisition.h"
 #include "../core/Pool.h"
+#include "../core/CallbackLayout.h"
+#include "../core/PageTableReader.h"
 #include "../util/SystemInformation.h"
 #include "../engine/LayoutResolver.h"
 #include "../engine/PageWalk.h"
@@ -78,6 +80,9 @@ bool CollectTargetBigPool(Ctx &ctx, kncore::WalkBudget &budget, const kncore::Ta
         return false;
     }
     poolLayout = {entrySize, va->Offset, tag->Offset, bytesField->Offset, bytesField->Size};
+    const auto kernel = layout.Identity(L"nt");
+    poolLayout.WdkPoolFlags = kernel && kncore::build3501::Nt(*kernel) &&
+        kncore::HasWdkPoolFlags(poolLayout, layout.Field(L"nt", L"_POOL_TRACKER_BIG_PAGES", L"PoolFlags"));
     if (!kncore::ValidPoolTableLayout(poolLayout))
     {
         ctx.Out.Fail(kncore::Status::Unavailable, L"Target big-pool field bounds are invalid");
@@ -91,6 +96,7 @@ bool CollectTargetBigPool(Ctx &ctx, kncore::WalkBudget &budget, const kncore::Ta
     const std::wstring layoutNote = L"Element layout resolved from matched _POOL_TRACKER_BIG_PAGES type data; "
                                    L"NumberOfBytes is measured in bytes; freed slots are excluded.";
 
+    const auto started = std::chrono::steady_clock::now();
     const size_t perChunk = std::max<size_t>(1, 4096 / poolLayout.EntrySize);
     for (uint64_t index = 0; index < total;)
     {
@@ -102,6 +108,11 @@ bool CollectTargetBigPool(Ctx &ctx, kncore::WalkBudget &budget, const kncore::Ta
         const auto read = ctx.Session.Read(kncore::AddressSpace::Virtual, *tablePointer + index * poolLayout.EntrySize,
                                            static_cast<size_t>(take) * poolLayout.EntrySize);
         const size_t bytes = static_cast<size_t>(take) * poolLayout.EntrySize;
+        if (kncore::TerminalReadStatus(read.State))
+        {
+            budget.Stop(read.State, L"PoolTableReadStopped");
+            break;
+        }
         if (read.Bytes.size() != bytes || read.Valid.size() != bytes)
         {
             budget.Report.Collected.Unreadable += take;
@@ -139,6 +150,14 @@ bool CollectTargetBigPool(Ctx &ctx, kncore::WalkBudget &budget, const kncore::Ta
             // Free slots are not allocations and are skipped without a gap.
         }
     }
+    auto &analysis = budget.Report.Analysis;
+    if (!analysis.IsObject())
+    {
+        analysis = knjson::Value::MakeObject();
+    }
+    analysis.Set(L"poolFlagsVerified", knjson::Value(poolLayout.WdkPoolFlags));
+    analysis.Set(L"poolTableMs", knjson::Value(std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count())));
     if (!layoutNote.empty())
     {
         budget.Report.Limitations.Push(knjson::Value(layoutNote));
@@ -229,7 +248,7 @@ void ScanPool(Ctx &ctx)
     }
     const bool summary = mode.Summary;
     const bool permissions = mode.Permissions;
-    const bool full = mode.Full;
+    const bool full = mode.Full || payload;
     if (minimum > maximum)
     {
         ctx.Out.Fail(kncore::Status::InvalidInput, L"Pool minimum exceeds maximum");
@@ -278,12 +297,27 @@ void ScanPool(Ctx &ctx)
         budget.Report.Limitations.Push(knjson::Value(L"Pool table acquisition stopped: " +
                                                      acquisition.Report.Collected.StopReason));
     }
-    ULONG64 dtb = ctx.Session.ContextDtb();
-    const bool dtbKnown = ctx.Session.HasContextDtb() || ctx.Session.ReadRegisterHex(L"cr3", &dtb);
-    const auto owners = knengine::CollectOwnershipIndex(ctx.Session);
+    const uint64_t unverifiedClasses = std::count_if(entries.begin(), entries.end(), [](const auto &entry)
+    {
+        return !entry.NonPagedKnown;
+    });
+    const bool invalidSlots = budget.Report.Collected.Unknown > unverifiedClasses;
+    kncore::PoolPermissionGaps permissionGaps;
+    ULONG64 dtb = permissions ? ctx.Session.ContextDtb() : 0;
+    const bool dtbKnown = permissions && (ctx.Session.HasContextDtb() || ctx.Session.ReadRegisterHex(L"cr3", &dtb));
+    std::optional<kncore::OwnershipIndex> owners;
+    if (!summary)
+    {
+        owners.emplace(knengine::CollectOwnershipIndex(ctx.Session));
+    }
     // Build result rows from entries already read even when acquisition used
     // its entire budget. Keep the acquisition gap in the final result.
-    budget.Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const bool frozen = !hostQuery && (sessionStatus.Stopped || sessionStatus.DumpFile);
+    kncore::PageTableReader tables(ctx.Session, budget, frozen);
+    const auto scanStart = std::chrono::steady_clock::now();
+    budget.StartTraversal(scanStart, std::chrono::seconds(permissions && frozen ? 150 : 5));
+    const uint64_t pageLimit = payload && frozen ? 1048576 : 65536;
+    uint64_t notPresent = 0;
     budget.Report.Collected.Expected = entries.size();
     uint64_t inspectedPages = 0;
     uint64_t matching = 0;
@@ -295,6 +329,7 @@ void ScanPool(Ctx &ctx)
         uint64_t Incomplete = 0;
         uint64_t InspectedPages = 0;
         uint64_t UnavailablePages = 0;
+        uint64_t NonPresentPages = 0;
     };
     std::map<std::wstring, PermissionTotals> permissionTotals;
     for (const auto &entry : entries)
@@ -320,24 +355,31 @@ void ScanPool(Ctx &ctx)
         }
         ++aggregate.first;
         aggregate.second += entry.Size;
+        if (summary && !permissions)
+        {
+            continue;
+        }
         auto row = knjson::Value::MakeObject();
-        row.Set(L"kind", knjson::Value(L"BigPoolAllocation"));
-        row.Set(L"address", knjson::Value(kncore::Hex(entry.Address)));
-        row.Set(L"size", knjson::Value(std::to_wstring(entry.Size)));
-        row.Set(L"tag", knjson::Value(entryTag));
-        row.Set(L"nonPaged", entry.NonPagedKnown ? knjson::Value(entry.NonPaged) : knjson::Value());
-        const auto owner = owners.Find(entry.Address, budget.Report.Stamp);
-        row.Set(L"ownership", knjson::Value(owner.Reason));
+        if (owners)
+        {
+            row.Set(L"kind", knjson::Value(L"BigPoolAllocation"));
+            row.Set(L"address", knjson::Value(kncore::Hex(entry.Address)));
+            row.Set(L"size", knjson::Value(std::to_wstring(entry.Size)));
+            row.Set(L"tag", knjson::Value(entryTag));
+            row.Set(L"nonPaged", entry.NonPagedKnown ? knjson::Value(entry.NonPaged) : knjson::Value());
+            row.Set(L"ownership", knjson::Value(owners->Find(entry.Address, budget.Report.Stamp).Reason));
+        }
         const auto totalPages = kncore::PoolPageCount(entry);
         uint64_t tested = 0;
         uint64_t unknown = 0;
+        uint64_t absent = 0;
         bool wx = false;
         if (permissions)
         {
             const uint64_t count = full ? totalPages : 1;
             for (uint64_t page = 0; page < count; ++page)
             {
-                if (!CheckCollection(ctx, budget) || inspectedPages >= 65536)
+                if (!CheckCollection(ctx, budget) || inspectedPages >= pageLimit)
                 {
                     if (!budget.Stopped)
                     {
@@ -349,9 +391,17 @@ void ScanPool(Ctx &ctx)
                 ++inspectedPages;
                 knengine::PageWalkResult walk;
                 const uint64_t va = (entry.Address & ~uint64_t(4095)) + page * 4096;
-                if (!dtbKnown || !knengine::WalkPageTables(ctx.Session, architecture, va, dtb, &walk))
+                if (!dtbKnown || !knengine::WalkPageTables(tables, architecture, va, dtb, &walk))
                 {
-                    ++unknown;
+                    if (walk.NonPresentEntry && frozen && payload)
+                    {
+                        ++absent;
+                        ++notPresent;
+                    }
+                    else
+                    {
+                        ++unknown;
+                    }
                 }
                 else
                 {
@@ -360,21 +410,25 @@ void ScanPool(Ctx &ctx)
             }
             row.Set(L"mode", knjson::Value(full ? L"AllPagesWithinGlobalBudget" : L"FirstPageSample"));
             row.Set(L"dtb", dtbKnown ? knjson::Value(kncore::Hex(dtb)) : knjson::Value());
-            row.Set(L"wxObserved", tested > unknown ? knjson::Value(wx) : knjson::Value());
+            const kncore::PoolPageCoverage coverage{totalPages, tested, unknown, absent};
+            row.Set(L"wxObserved", coverage.AnyPresent() ? knjson::Value(wx) : knjson::Value());
             row.Set(L"inspectedPages", knjson::Value(std::to_wstring(tested)));
             row.Set(L"unavailablePages", knjson::Value(std::to_wstring(unknown)));
+            row.Set(L"nonPresentPages", knjson::Value(std::to_wstring(absent)));
             row.Set(L"totalPages", knjson::Value(std::to_wstring(totalPages)));
             row.Set(L"skippedPages", knjson::Value(std::to_wstring(totalPages - tested)));
-            row.Set(L"rangeClassified", knjson::Value(tested == totalPages && unknown == 0));
+            row.Set(L"rangeClassified", knjson::Value(coverage.PermissionsComplete()));
+            row.Set(L"mappingCheckComplete", knjson::Value(coverage.MappingComplete()));
             auto &permission = permissionTotals[entryTag];
             permission.WxObserved += wx ? 1 : 0;
-            permission.FullyClassified += tested == totalPages && unknown == 0 ? 1 : 0;
-            permission.Incomplete += tested != totalPages || unknown != 0 ? 1 : 0;
+            permission.FullyClassified += coverage.PermissionsComplete() ? 1 : 0;
+            permission.Incomplete += coverage.PermissionsComplete() ? 0 : 1;
             permission.InspectedPages += tested;
             permission.UnavailablePages += unknown;
-            if (unknown != 0 || tested != totalPages)
+            permission.NonPresentPages += absent;
+            if (!coverage.MappingComplete())
             {
-                ++budget.Report.Collected.Unknown;
+                permissionGaps.Record(entry);
             }
         }
         if (!summary)
@@ -399,14 +453,38 @@ void ScanPool(Ctx &ctx)
                 row.Set(L"incompleteAllocations", knjson::Value(std::to_wstring(permission.Incomplete)));
                 row.Set(L"inspectedPages", knjson::Value(std::to_wstring(permission.InspectedPages)));
                 row.Set(L"unavailablePages", knjson::Value(std::to_wstring(permission.UnavailablePages)));
+                row.Set(L"nonPresentPages", knjson::Value(std::to_wstring(permission.NonPresentPages)));
             }
             budget.Report.Rows.Push(row);
-            ctx.Out.AddLine(L"[pool.tag] " + key + L" count=" + std::to_wstring(value.first) + L" bytes=" +
-                            std::to_wstring(value.second) + L" (" + kncore::HumanBytes(value.second) + L")");
+            if (budget.Report.Rows.Items().size() <= display)
+            {
+                ctx.Out.AddLine(L"[pool.tag] " + key + L" count=" + std::to_wstring(value.first) + L" bytes=" +
+                                std::to_wstring(value.second) + L" (" + kncore::HumanBytes(value.second) + L")");
+            }
         }
     }
+    budget.Report.Collected.Unknown += permissionGaps.AdditionalUnknown;
+    auto &analysis = budget.Report.Analysis;
+    if (!analysis.IsObject())
+    {
+        analysis = knjson::Value::MakeObject();
+    }
+    analysis.Set(L"unknownPoolClasses", knjson::Value(std::to_wstring(unverifiedClasses)));
+    tables.Report(analysis);
+    analysis.Set(L"inspectedPages", knjson::Value(std::to_wstring(inspectedPages)));
+    analysis.Set(L"nonPresentPages", knjson::Value(std::to_wstring(notPresent)));
+    analysis.Set(L"permissionScanMs", knjson::Value(std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - scanStart).count())));
+    if (payload && frozen)
+    {
+        budget.Report.Limitations.Push(knjson::Value(L"Current W+X mappings only. Non-present entries are counted separately; "
+                                                     L"no permissions are inferred for their backing storage."));
+    }
+    analysis.Set(L"incompletePermissions", knjson::Value(std::to_wstring(permissionGaps.Incomplete)));
     ctx.Out.AddLine(L"[pool] totalCandidates=" + std::to_wstring(entries.size()) + L" matching=" + std::to_wstring(matching) +
-                    L" inspectedPages=" + std::to_wstring(inspectedPages));
+                    L" inspectedPages=" + std::to_wstring(inspectedPages) + L" tags=" + std::to_wstring(totals.size()) +
+                    L" unknownPoolClasses=" + std::to_wstring(unverifiedClasses) +
+                    L" incompletePermissions=" + std::to_wstring(permissionGaps.Incomplete));
     budget.Report.Limitations.Push(knjson::Value(
         hostQuery
             ? L"Big-pool allocations only; host query and target page tables are non-atomic. W+X permissions and a matching module "
@@ -417,6 +495,12 @@ void ScanPool(Ctx &ctx)
     if (acquisition.Stopped && !budget.Stopped)
     {
         budget.Stop(acquisition.Report.State, acquisition.Report.Collected.StopReason.c_str());
+    }
+    if (!budget.Stopped && budget.Report.Collected.Unreadable == 0 && budget.Report.Collected.Unknown != 0)
+    {
+        const auto reason = invalidSlots ? L"InvalidPoolTableSlots" :
+                            unverifiedClasses != 0 ? L"PoolClassEncodingUnverified" : L"PoolPermissionsIncomplete";
+        budget.Stop(kncore::Status::Partial, reason);
     }
     FinishCollection(ctx, budget);
     ExportCollected(ctx);

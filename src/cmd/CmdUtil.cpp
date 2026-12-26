@@ -7,6 +7,7 @@
 
 #include <dbgeng.h>
 
+#include <chrono>
 #include <cwctype>
 #include <map>
 
@@ -27,6 +28,7 @@ struct AddressSymbol
     std::wstring Text;
     std::wstring Source = L"Unavailable";
     std::optional<uint64_t> Displacement;
+    bool Deferred = false;
 };
 
 AddressSymbol ResolveAddressSymbol(knengine::DbgSession &session, ULONG64 address,
@@ -51,8 +53,9 @@ AddressSymbol ResolveAddressSymbol(knengine::DbgSession &session, ULONG64 addres
             DEBUG_MODULE_PARAMETERS parameters = {};
             ULONG64 base = module->Base;
             queryName = symbols->GetModuleParameters(1, &base, 0, &parameters) == S_OK &&
-                        parameters.SymbolType != DEBUG_SYMTYPE_NONE &&
-                        (loadDeferred || parameters.SymbolType != DEBUG_SYMTYPE_DEFERRED);
+                        parameters.SymbolType != DEBUG_SYMTYPE_NONE;
+            result.Deferred = queryName && !loadDeferred && parameters.SymbolType == DEBUG_SYMTYPE_DEFERRED;
+            queryName = queryName && !result.Deferred;
         }
         if (queryName)
         {
@@ -152,6 +155,8 @@ void AnnotateResultSymbols(knengine::DbgSession &session, kncore::Result &report
         return;
     }
     knengine::SymbolQueryScope query;
+    const auto started = std::chrono::steady_clock::now();
+    size_t deferred = 0;
     std::vector<knengine::KernelModuleInfo> modules;
     std::map<uint64_t, AddressSymbol> cache;
     kncore::SymbolAddressCache bindings;
@@ -194,7 +199,8 @@ void AnnotateResultSymbols(knengine::DbgSession &session, kncore::Result &report
                 if (found == cache.end())
                 {
                     symbol = ResolveAddressSymbol(session, address, knengine::FindModuleForAddress(modules, address),
-                                                   !session.Cancelled(), std::wstring_view(field) != L"base", &bindings);
+                                                   !session.Cancelled(), kncore::AllowDeferredSymbol(report.CommandId, field), &bindings);
+                    deferred += symbol.Deferred ? 1 : 0;
                     cache.emplace(address, symbol);
                 }
                 else
@@ -255,6 +261,21 @@ void AnnotateResultSymbols(knengine::DbgSession &session, kncore::Result &report
         rows.Push(row);
     }
     report.Rows = rows;
+    if (inventoried && kncore::InventorySymbolsOnly(report.CommandId))
+    {
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        if (!report.Analysis.IsObject())
+        {
+            report.Analysis = knjson::Value::MakeObject();
+        }
+        report.Analysis.Set(L"symbolMilliseconds", knjson::Value(std::to_wstring(
+            std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count())));
+        report.Analysis.Set(L"deferredSymbolAddresses", knjson::Value(std::to_wstring(deferred)));
+        if (deferred != 0)
+        {
+            report.Limitations.Push(knjson::Value(L"Deferred symbols use module+RVA. Use ln on a selected address to resolve its name."));
+        }
+    }
 }
 
 bool EvalAddress(knengine::DbgSession &session, const std::wstring &token, ULONG64 *value)

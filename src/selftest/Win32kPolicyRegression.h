@@ -63,7 +63,7 @@ template <typename Check> void RunWin32kPolicyRegression(Check check)
                          budget, [](std::span<const unsigned char>)
                          {
                              return std::wstring();
-                         });
+                         }, false);
         budget.Complete();
         check(budget.Report.State == state && !budget.Report.Collected.Complete && stopped.Requests == 1,
               "policy.terminal-snapshot-read-is-not-demoted-to-unavailable-layout");
@@ -214,5 +214,37 @@ template <typename Check> void RunWin32kPolicyRegression(Check check)
     code[profile.Calls[0].Offset] ^= 1;
     code[0x1a] = 6;
     check(!VerifyPolicyFunction(code, profile, function, nt, image, hash), "policy.changed-filter-set-bound-refuses-profile");
+    identity.PdbAge = 1;
+    identity.Timestamp = 0x9fe74235;
+    identity.ImageSize = 0x33c000;
+    identity.PdbGuid = L"{2DE45B83-EE8E-9434-2684-ED84BBBEC1B2}";
+    check(Win32kBasePolicyIdentity(identity, true) && !Win32kBasePolicyIdentity(identity, false),
+          "policy.3501-base-rejects-mixed-build");
+    ++identity.PdbAge;
+    check(!Win32kBasePolicyIdentity(identity, true), "policy.3501-requires-exact-pdb-age");
+    check(PolicyLayout(true).BitmapTable == 0x11938 && PolicyLayout(false).BitmapTable == 0x11510 &&
+          Win32kPolicyRow(policy, &session, true).Get(L"profile").AsString(L"") == L"WIN32KBASE-28000.3501-filter-policy",
+          "policy.3501-bitmap-and-profile-are-build-specific");
+    const std::string predicate3501 =
+        "48895c2408574883ec208bf94c8b15ed3e1c00e8000000008bd883f80773460faee84c8b15c73b1c00e8000000004c8b84d8"
+        "381901004d85c074268bc7408acf48c1e80380e107ba01000000d2e2428414000f95c0488b5c24304883c4205fc3cc32c0eb"
+        "f0b801000000ebe9";
+    code.clear();
+    for (size_t i = 0; i < predicate3501.size(); i += 2)
+    {
+        code.push_back(static_cast<unsigned char>(std::stoul(predicate3501.substr(i, 2), nullptr, 16)));
+    }
+    const auto &current = Win32kPolicyCode(true)[0];
+    const auto relocated = address + 0x101590;
+    for (const auto &binding : current.Calls)
+    {
+        const auto target = (binding.Win32k ? image : nt) + binding.Rva;
+        const auto displacement = static_cast<uint32_t>(target - relocated - binding.Offset - 4);
+        std::memcpy(code.data() + binding.Offset, &displacement, 4);
+    }
+    check(VerifyPolicyFunction(code, current, relocated, nt, image, hash) &&
+          !VerifyPolicyFunction(code, profile, relocated, nt, image, hash), "policy.3501-predicate-relocation");
+    code[0x32] ^= 1;
+    check(!VerifyPolicyFunction(code, current, relocated, nt, image, hash), "policy.3501-rejects-changed-bitmap-offset");
 }
 } // namespace knself

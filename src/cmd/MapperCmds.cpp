@@ -1,4 +1,5 @@
 #include "CollectorSupport.h"
+#include "../core/PageTableReader.h"
 #include "CmdTypes.h"
 #include "PoolAcquisition.h"
 #include "../core/MappedPe.h"
@@ -188,7 +189,7 @@ bool CollectDriverObjects(Ctx &ctx, kncore::WalkBudget &budget, knengine::Layout
 {
     knengine::ObjectDirectoryWalker walker(ctx.Session);
     unsigned driverType = 0;
-    if (!walker.Initialize() || !walker.ResolveTypeIndex(L"Driver", &driverType))
+    if (!walker.Initialize() || !walker.ResolveTypeIndex(L"Driver", &driverType, L"IoDriverObjectType"))
     {
         UnknownScope(ctx, budget, L"DriverNamespace", L"Driver object type index unavailable");
         *note = L"Driver object type index unavailable";
@@ -423,6 +424,11 @@ void ScanMapperImages(Ctx &ctx, const std::vector<kncore::MapperHistoryRecord> &
     {
         return;
     }
+    if (budget.Stopped)
+    {
+        FinishCollection(ctx, budget);
+        return;
+    }
     std::vector<DriverObjectLink> drivers;
     std::wstring driverNamespaceNote;
     const bool driverNamespaceVerified = CollectDriverObjects(ctx, budget, layout, reader, drivers, &driverNamespaceNote);
@@ -594,7 +600,7 @@ void ScanMapperImages(Ctx &ctx, const std::vector<kncore::MapperHistoryRecord> &
                 {
                     break;
                 }
-                sweepPage(entry.Address + page * kPageSize, entry.Size, &entry);
+                sweepPage(entry.Address + page * kPageSize, entry.Size - page * kPageSize, &entry);
             }
         }
 
@@ -653,7 +659,20 @@ void ScanMapperImages(Ctx &ctx, const std::vector<kncore::MapperHistoryRecord> &
     // is the collection unit here, so the coverage denominator is the candidate set
     // rather than the pool entries that fed it.
     budget.Report.Collected.Expected = ordered.size();
-    budget.Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(300);
+    const auto sweepStart = std::chrono::steady_clock::now();
+    budget.Deadline = sweepStart + std::chrono::seconds(300);
+    knengine::SessionStatus status = {};
+    ctx.Session.QueryStatus(&status);
+    const bool remote = status.Stopped && status.Kind == knengine::SessionKind::KernelRemote;
+    kncore::PageTableReader tables(ctx.Session, budget, remote || status.DumpFile);
+    uint64_t remainingPages = 1048576;
+    uint64_t verifiedNx = 0;
+    uint64_t withoutActiveCode = 0;
+    uint64_t nonPresentHeaders = 0;
+    uint64_t probes = 0;
+    uint64_t unmapped = 0;
+    uint64_t retries = 0;
+    uint64_t unreadable = 0;
     budget.MaxNodes = std::max<uint64_t>(budget.MaxNodes, ordered.size() + 4096);
 
     uint64_t reported = 0;
@@ -672,9 +691,91 @@ void ScanMapperImages(Ctx &ctx, const std::vector<kncore::MapperHistoryRecord> &
             break;
         }
         ++budget.Report.Collected.Visited;
-        const auto prefix = reader.Read(kncore::AddressSpace::Virtual, source->Base, 2);
+        const auto owner = owners.Find(source->Base, budget.Report.Stamp);
+        if (owner.Image && owner.Rva == 0)
+        {
+            ++moduleOwned;
+            continue;
+        }
+        bool absentMapping = false;
+        if (remote && dtbKnown && source->FromPool && !source->FromDriverObject && !source->PoolTag.empty() &&
+            kncore::MapperRangeWithoutActiveCode(source->Base, source->Size, remainingPages, [&](uint64_t address)
+            {
+                knengine::PageWalkResult walk;
+                if (!budget.CanRead())
+                {
+                    return false;
+                }
+                if (knengine::WalkPageTables(tables, architecture, address, dtb, &walk))
+                {
+                    return !walk.EffectiveExecutable;
+                }
+                absentMapping = absentMapping || walk.NonPresentEntry;
+                return walk.NonPresentEntry;
+            }))
+        {
+            if (absentMapping)
+            {
+                ++withoutActiveCode;
+            }
+            else
+            {
+                ++verifiedNx;
+            }
+            continue;
+        }
+        if (!budget.CanRead())
+        {
+            break;
+        }
+        bool nonPresent = false;
+        if (remote && dtbKnown)
+        {
+            knengine::PageWalkResult mapping;
+            knengine::WalkPageTables(tables, architecture, source->Base, dtb, &mapping);
+            if (!budget.CanRead())
+            {
+                break;
+            }
+            nonPresent = mapping.NonPresentEntry;
+            if (nonPresent && mapping.LevelCount > 0 && mapping.EntryValue[mapping.LevelCount - 1] == 0)
+            {
+                ++unmapped;
+                continue;
+            }
+        }
+        ++probes;
+        const bool direct = remote && !nonPresent;
+        auto prefix = direct ? ctx.Session.ReadProbe(source->Base) : reader.Read(kncore::AddressSpace::Virtual, source->Base, 2);
+        if (kncore::TerminalReadStatus(prefix.State))
+        {
+            budget.Stop(prefix.State, L"MapperProbeStopped");
+            break;
+        }
+        if (direct && !kncore::ExactBytes(prefix, 2) && budget.CanRead())
+        {
+            ++retries;
+            prefix = reader.Read(kncore::AddressSpace::Virtual, source->Base, 2);
+        }
+        if (!budget.CanRead())
+        {
+            break;
+        }
+        if (!kncore::ExactBytes(prefix, 2))
+        {
+            if (nonPresent)
+            {
+                ++nonPresentHeaders;
+            }
+            else
+            {
+                ++unreadable;
+                ++budget.Report.Collected.Unreadable;
+            }
+            continue;
+        }
         ++budget.Report.Collected.Read;
-        if (!kncore::ExactBytes(prefix, 2) || prefix.Bytes[0] != 'M' || prefix.Bytes[1] != 'Z')
+        if (prefix.Bytes[0] != 'M' || prefix.Bytes[1] != 'Z')
         {
             continue;
         }
@@ -701,20 +802,12 @@ void ScanMapperImages(Ctx &ctx, const std::vector<kncore::MapperHistoryRecord> &
             facts.Sources.push_back(source->SweepSource.empty() ? L"PageSweep" : source->SweepSource);
         }
 
-        const auto owner = owners.Find(source->Base, budget.Report.Stamp);
         if (owner.Image)
         {
             facts.InLoadedModuleList = true;
             facts.ModuleOwner = owner.Image->Name;
             facts.OwnsModuleBase = owner.Rva == 0;
             facts.Sources.push_back(L"LoadedModuleList");
-            if (facts.OwnsModuleBase)
-            {
-                // A module's own start is the normal case; count it and keep the
-                // table focused on ranges no module claims.
-                ++moduleOwned;
-                continue;
-            }
         }
         else
         {
@@ -826,7 +919,7 @@ void ScanMapperImages(Ctx &ctx, const std::vector<kncore::MapperHistoryRecord> &
                 }
                 knengine::PageWalkResult walk;
                 const uint64_t va = (facts.Base & ~uint64_t(4095)) + page * 4096;
-                if (!knengine::WalkPageTables(ctx.Session, architecture, va, dtb, &walk) || !walk.Ok)
+                if (!knengine::WalkPageTables(tables, architecture, va, dtb, &walk) || !walk.Ok)
                 {
                     continue;
                 }
@@ -910,6 +1003,31 @@ void ScanMapperImages(Ctx &ctx, const std::vector<kncore::MapperHistoryRecord> &
     summary.Modules = modules.size();
     summary.ModuleInventoryUsable = moduleInventoryUsable;
     ctx.Out.AddLine(kncore::MapperSummaryText(summary));
+    auto &analysis = budget.Report.Analysis;
+    tables.Report(analysis);
+    analysis.Set(L"nonPresentHeaders", knjson::Value(std::to_wstring(nonPresentHeaders)));
+    analysis.Set(L"rangesWithAbsentPagesAndNoActiveCode", knjson::Value(std::to_wstring(withoutActiveCode)));
+    analysis.Set(L"fullyNxRanges", knjson::Value(std::to_wstring(verifiedNx)));
+    analysis.Set(L"preflightPages", knjson::Value(std::to_wstring(1048576 - remainingPages)));
+    analysis.Set(L"prefixProbes", knjson::Value(std::to_wstring(probes)));
+    analysis.Set(L"prefixRetries", knjson::Value(std::to_wstring(retries)));
+    analysis.Set(L"prefixUnreadable", knjson::Value(std::to_wstring(unreadable)));
+    analysis.Set(L"emptyMappingSlots", knjson::Value(std::to_wstring(unmapped)));
+    analysis.Set(L"uncachedProbes", knjson::Value(remote));
+    analysis.Set(L"sweepMs", knjson::Value(std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - sweepStart).count())));
+    ctx.Out.AddLine(L"[mapper.probes] completeNxRanges=" + std::to_wstring(verifiedNx) +
+                    L" noActiveCodeWithAbsentPages=" + std::to_wstring(withoutActiveCode) +
+                    L" nonPresentHeaders=" + std::to_wstring(nonPresentHeaders) +
+                    L" emptySlots=" + std::to_wstring(unmapped) + L" prefixReads=" + std::to_wstring(probes) +
+                    L" retries=" + std::to_wstring(retries) + L" unreadable=" + std::to_wstring(unreadable));
+    if (remote && dtbKnown)
+    {
+        budget.Report.Limitations.Push(knjson::Value(
+            L"Stopped target: a verified non-present entry is not an active mapping. Non-resident headers without "
+            L"readable bytes are counted separately. No claim is made about paged-out content. "
+            L"Only entire pool ranges with no currently executable page qualify for permission prefiltering."));
+    }
     budget.Report.Limitations.Push(knjson::Value(kncore::MapperLimitationsText()));
     FinishCollection(ctx, budget);
 }

@@ -222,3 +222,17 @@ WinDbg loaded the DLL produced byte-for-byte by both clean Release builds on the
 - In WFP, 958 displayed name or description fields matched target module resources. All 19,302 fields covered by the management-baseline comparison matched, and 14 occurrences of unresolved references retained their original strings. The WinDbg-hosted KNDbgX grid showed Korean callout names on the first page and filter actions, condition counts and condition summaries after scrolling. Microsoft Edge also rendered the exported rows at eight offsets.
 
 The final Debug and Release solution and direct-project runs each passed 2,011 native assertions. The frontend fault suite passed 313 scenarios, the rendered Edge suite passed 176 scenarios, and both engine integration modes passed.
+
+## Preview 11 validation on Windows 28000.3501
+
+The current collector changes were checked on a stopped x64 VMware guest through the running WinDbg. All 32 WFP selection combinations returned Success after a brief guest resume and a fresh break. Each result read its declared inventory with zero unknown or unreadable entries. The 8,150 selected rows matched the full result field by field. The final sequence required no additional page-in operation.
+
+A same-stop comparison of the original and optimized collectors retained all 493 rows. Service-host discovery took 173 seconds with the original implementation and 134 seconds with the optimized path. Engine address-translation calls fell from 1,875 to five. After another resume and break, the optimized first scan reused no earlier host exclusions and completed service discovery in 89 seconds. Target process counts and hash nodes changed between stops, so these timings are observations of different conditions. Transport and host load affect them.
+
+The collector reuses complete 64-byte physical page-table blocks within one command and translates each process from its own DTB. An intermediate 4KB prefetch experiment exceeded the existing discovery deadline. Smaller table transfers and exact-sized loader reads removed that regression in the final sequence. Synthetic controls cover four-level and five-level paging, large pages, identical virtual addresses in different processes, sparse tables, nonresident PTE fallback, cancellation, terminal errors and a changing stop.
+
+PolicyAgent resource IDs 5013 and 5014 retain the original Korean guest-file strings and their GuestMuiProfile provenance. Empty resource 1217 keeps its explicit SDK label, Fallback state and incomplete localization flag. Missing target data and unsupported profiles still produce explicit failures.
+
+For Preview 11, clean Debug and Release solution and direct-project builds each passed 2,958 native assertions. The two Release builds produced byte-identical DLLs and matching PDB identities. The Release engine checks passed under normal and deferred symbol loading. All 178 rendered Microsoft Edge checks, 36 publication/package fixtures and 39 offline live-harness classification tests passed. The package fixture also verifies that the driver investigation guide linked by both READMEs is present with its exact bytes and manifest hash.
+
+The release version update changes version strings and resources. Its executable code section is byte-identical to the DLL used for the live 32-combination verification. A ZIP extraction smoke check loaded the packaged DLL in CDB and reported `KNDbgX 0.2.0-preview.11 (DbgEng ABI)`. Raw session exports, debugger logs, private PDBs and guest PE/MUI binaries remain local.

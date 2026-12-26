@@ -20,7 +20,8 @@ kncore::ProcessLayout ResolveProcessLayout(knengine::LayoutResolver &layout);
 
 // Walks ActiveProcessLinks. Returns true for Success or Partial; other failures
 // may still retain observed rows and diagnostics in `out`.
-bool CollectProcesses(knengine::DbgSession &session, knengine::LayoutResolver &layout, std::vector<ProcRow> *rows, CmdText &out);
+bool CollectProcesses(knengine::DbgSession &session, knengine::LayoutResolver &layout, std::vector<ProcRow> *rows, CmdText &out,
+                      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
 
 // Name selection requires a complete inventory; numeric identities can use
 // observed rows from a partial walk. Unobserved addresses require a typed read.

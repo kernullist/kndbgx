@@ -17,6 +17,31 @@
 
 namespace kncore
 {
+// Check the complete allocation, never a prefix. An unknown mapping, invalid
+// translation or exhausted budget must leave the original probe eligible.
+template <typename Inspect>
+bool MapperRangeWithoutActiveCode(uint64_t base, uint64_t size, uint64_t &remaining, Inspect inspect)
+{
+    if (!size || (base & 4095) != 0 || size - 1 > UINT64_MAX - base)
+    {
+        return false;
+    }
+    const auto count = 1 + (size - 1) / 4096;
+    if (count > remaining)
+    {
+        return false;
+    }
+    for (uint64_t index = 0; index < count; ++index)
+    {
+        --remaining;
+        if (!inspect(base + index * 4096))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 inline std::wstring MapperHex(uint64_t value)
 {
     static const wchar_t digits[] = L"0123456789ABCDEF";

@@ -70,7 +70,8 @@ void NotifyTable(Ctx &ctx, knengine::LayoutResolver &layout, kncore::WalkBudget 
     }
     if (!kncore::NotifyTableValid(table, *address) || profileStatus == L"CallbackProfileMetadataConflict")
     {
-        UnknownScope(ctx, budget, name, L"Table extent unavailable: " + profileStatus + L"; raw first slot only");
+        UnknownScope(ctx, budget, name, L"Table extent unavailable: " + profileStatus + L"; raw first slot only",
+                     L"CallbackTableExtentUnavailable");
         uint64_t raw = 0;
         const bool read = ctx.Session.ReadExact(kncore::AddressSpace::Virtual, *address, &raw);
         auto row = knjson::Value::MakeObject();

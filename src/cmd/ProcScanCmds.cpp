@@ -254,6 +254,15 @@ kncore::Result TargetCidProcesses(Ctx &ctx, knengine::LayoutResolver &layout, st
     return budget.Report;
 }
 
+void RecordHandleScope(kncore::Result &result, std::optional<uint64_t> owner, std::optional<uint64_t> target)
+{
+    auto scope = knjson::Value::MakeObject();
+    scope.Set(L"ownerPid", kncore::OptionalNumber(owner));
+    scope.Set(L"targetPid", kncore::OptionalNumber(target));
+    result.Analysis = knjson::Value::MakeObject();
+    result.Analysis.Set(L"handleScope", scope);
+}
+
 void ScanTargetHandles(Ctx &ctx, std::optional<uint64_t> ownerFilter, std::optional<uint64_t> targetFilter)
 {
     kncore::WalkBudget budget;
@@ -263,6 +272,7 @@ void ScanTargetHandles(Ctx &ctx, std::optional<uint64_t> ownerFilter, std::optio
         return;
     }
     knengine::LayoutResolver layout(ctx.Session);
+    RecordHandleScope(budget.Report, ownerFilter, targetFilter);
     const auto handles = TargetHandleLayout(layout);
     const auto objectTable = layout.Field(L"nt", L"_EPROCESS", L"ObjectTable");
     const auto tablePid = layout.Field(L"nt", L"_HANDLE_TABLE", L"UniqueProcessId");
@@ -730,6 +740,7 @@ void ScanHandles(Ctx &ctx)
     {
         return;
     }
+    RecordHandleScope(budget.Report, ownerFilter, targetFilter);
     std::vector<kncore::HandleEntry> entries;
     kncore::NativeError error;
     if (!QueryExtendedHandles(ctx.Session, entries, error))

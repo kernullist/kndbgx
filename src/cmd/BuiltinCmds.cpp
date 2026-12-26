@@ -69,6 +69,7 @@ void Modules(Ctx &ctx)
             ++ctx.Out.Details.Collected.Unknown;
         }
         auto row = knjson::Value::MakeObject();
+        row.Set(L"kind", knjson::Value(L"Module"));
         row.Set(L"base", knjson::Value(kncore::Hex(base)));
         row.Set(L"size", knjson::Value(std::to_wstring(module.Size)));
         row.Set(L"timestamp", knjson::Value(kncore::Hex(module.TimeDateStamp)));
@@ -532,7 +533,7 @@ void BuiltinCommand(Ctx &ctx)
     }
     else if (name == L"version")
     {
-        ctx.Out.AddLine(L"KNDbgX 0.2.0-preview.10 (DbgEng ABI)");
+        ctx.Out.AddLine(L"KNDbgX 0.2.0-preview.11 (DbgEng ABI)");
     }
     else if (name == L"features")
     {

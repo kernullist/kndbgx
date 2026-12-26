@@ -25,7 +25,7 @@ WinDbg를 대상에 연결하고 메모리를 조사하기 전에 대상을 중�
 
 아래 이미지는 2026-11-15에 **0.2.0-preview.7**을 WinDbg에 로드하고 Windows 11 x64 VMware 게스트에 연결한 실제 작업 화면에서 촬영했다. 호스트 전용 관찰과 인위적으로 만든 파일·디코더 예제는 별도로 표시했다. 수와 주소는 해당 캡처의 값이므로 자신의 대상에서 관찰한 값으로 바꿔 사용한다. 커널 수집기와 Data Model 연동은 실험적 기능이다. [지원 환경과 제약](docs/SUPPORT.md)을 참고한다.
 
-`0.2.0-preview.10`의 `!mapper`는 수동 매핑이 의심되는 커널 이미지와 그 주소를 뒷받침하는 커널 기록을 함께 표시한다. 디버거의 모듈 목록이 불충분해 소유 여부를 판단할 수 없으면 요약 줄에 보류 사유가 나온다. Memory 탭에서는 PTE 속성을 확인하고 선택한 셀에서 덤프를 저장할 수 있다. [드라이버 이력 조사](docs/UX.md#inspect-driver-history) · [WinDbg에서 확장 로드하기](docs/WINDBG-LOAD.md)
+`0.2.0-preview.11`은 Windows 28000.3501의 일치하는 빌드 프로필과 커널 수집기의 불완전한 결과 처리를 보완한다. 원격 `!wfp`는 선택한 이름과 설명을 해석하고 원문 출처를 보존하며, 최초 서비스 호스트 탐색의 반복 주소 변환을 줄인다. 드라이버·미니필터 수집과 `!mapper`, `!payload`에서도 불필요한 디버거 작업을 줄였다. 읽을 수 없는 대상 데이터는 명시적으로 표시한다. [지원 빌드와 제약](docs/SUPPORT.md) · [드라이버 조사](docs/DRIVER_INVESTIGATION.ko.md) · [WinDbg에서 확장 로드하기](docs/WINDBG-LOAD.md)
 
 ![명령 팔레트에서 콜백 관련 작업 검색](docs/screenshots/command-palette.png)
 

@@ -13,6 +13,48 @@ template <typename Check> void RunQueueReadRegression(Check check)
     const TargetArchitecture architecture{0x8664, 8, 48, {}};
     ByteFixture memory;
     memory.Text(base, "", 4096);
+    {
+        WalkBudget descriptors;
+        ByteFixture storage;
+        storage.Text(base, "", 4096);
+        storage.Put(base + 4080, 0x1234);
+        QueueReadCache table(storage, descriptors, architecture, true);
+        table.Prepare(QueueReadCache::Heads, base, 4096);
+        bool exact = true;
+        for (size_t vector = 0; vector < 256; ++vector)
+        {
+            const auto gate = table.Read(AddressSpace::Virtual, base + vector * 16, 16);
+            exact = exact && ExactBytes(gate, 16) && gate.Bytes[0] == (vector == 255 ? 0x34 : 0);
+        }
+        check(exact && storage.Reads == 1 && table.CacheHits == 256, "idt.one-bounded-table-read-including-last-gate");
+        storage.Bytes.erase(base + 16);
+        table.Prepare(QueueReadCache::Heads, base, 4096);
+        check(ExactBytes(table.Read(AddressSpace::Virtual, base, 16), 16) &&
+                  !ExactBytes(table.Read(AddressSpace::Virtual, base + 16, 16), 16) &&
+                  ExactBytes(table.Read(AddressSpace::Virtual, base + 4080, 16), 16) && storage.Reads == 5,
+              "idt.short-table-read-falls-back-to-independent-gates-without-stale-bytes");
+    }
+    {
+        WalkBudget inventory;
+        QueueReadMeter reads(memory);
+        QueueReadCache record(reads, inventory, architecture, true);
+        const auto left = FixtureField(0, 8);
+        const auto right = FixtureField(16, 8);
+        memory.Put(base, base);
+        memory.Put(base + 16, base + 16);
+        record.PrepareRecord(base, {left, right});
+        check(ReadField(record, base, left) == base && ReadField(record, base, right) == base + 16 &&
+                  reads.Requests == 1 && reads.Bytes == 24 && record.CacheHits == 2,
+              "inventory.one-read-for-fields-in-the-same-record");
+        memory.Put(base, base + 8);
+        record.PrepareRecord(base + 32, {left, right});
+        check(ReadField(record, base, left) == base + 8 && reads.Requests == 3 && record.CacheHits == 2,
+              "inventory.next-object-evicts-the-previous-record");
+        QueueReadCache running(reads, inventory, architecture, false);
+        running.PrepareRecord(base, {left, right});
+        check(ReadField(running, base, left) == base + 8 && reads.Requests == 4 && running.CacheHits == 0,
+              "inventory.no-speculative-reads-on-running-targets");
+    }
     for (unsigned bank = 0; bank < 128; ++bank)
     {
         const auto head = base + bank * 32 + 8;

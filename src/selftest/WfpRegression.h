@@ -34,6 +34,35 @@ class WfpTerminalReader final : public kncore::TargetReader
 template <typename Check> void RunWfpRegression(Check check)
 {
     using namespace kncore;
+    {
+        const std::array<std::wstring, 5> names{L"filters", L"callouts", L"providers", L"sublayers", L"layers"};
+        for (unsigned mask = 0; mask < 32; ++mask)
+        {
+            std::vector<std::wstring> args;
+            for (unsigned i = 0; i < names.size(); ++i)
+            {
+                if (mask & (1u << i))
+                {
+                    args.push_back(names[i]);
+                }
+            }
+            const auto plan = WfpSelection::Parse(args);
+            const unsigned requested = mask ? mask : 1u;
+            check(plan && plan->Kinds.size() == static_cast<size_t>(std::popcount(requested)) &&
+                plan->RuntimeCallouts() == ((requested & 3) != 0) && plan->NeedsTable(0) == ((requested & 15) != 0) &&
+                plan->NeedsTable(2) == ((requested & 9) != 0) && plan->NeedsTable(3) == ((requested & 17) != 0) &&
+                plan->NeedsTable(4) == ((requested & 2) != 0) && plan->NeedsTable(5) == ((requested & 1) != 0) &&
+                !plan->NeedsTable(1), "wfp.requested-kinds-retain-only-required-joins");
+            std::sort(args.begin(), args.end());
+            do
+            {
+                const auto order = WfpSelection::Parse(args);
+                check(order && plan && order->Kinds == plan->Kinds, "wfp.selection-order-independent");
+            } while (std::next_permutation(args.begin(), args.end()));
+        }
+        const std::vector<std::wstring> invalid{L"layers", L"unknown"};
+        check(!WfpSelection::Parse(invalid), "wfp.unknown-kind-refused");
+    }
     constexpr uint64_t base = 0xfffff80000000000ULL;
     const TargetArchitecture architecture{0x8664, 8, 48, {}};
     for (const auto status : {Status::Cancelled, Status::StaleContext, Status::InternalFault})
@@ -188,6 +217,16 @@ template <typename Check> void RunWfpRegression(Check check)
                   WfpBucketHead(read, directory, 129, 127) == base + 0x37f0 &&
                   WfpBucketHead(read, directory, 129, 128) == base + 0x4000,
               "wfp.hash-two-level-directory-boundary");
+        WfpBucketGroup group;
+        memory.Text(base + 0x3000, {}, 128 * 16);
+        memory.Text(base + 0x4000, {}, 16);
+        memory.Put(base + 0x37f8, 0x1234);
+        memory.Put(base + 0x4008, 0x5678);
+        const auto before = memory.Reads;
+        check(group.Load(read, directory, 129, 0) && group.Base == base + 0x3000 && group.Links.size() == 2048 &&
+              WfpInteger(group.Links, 2040, 8) == 0x1234 && group.Load(read, directory, 129, 128) &&
+              group.Base == base + 0x4000 && group.Links.size() == 16 && WfpInteger(group.Links, 8, 8) == 0x5678 &&
+              memory.Reads - before == 4, "wfp.grouping-respects-partial-final-segment");
         check(!WfpBucketHead(read, directory, 129, 129), "wfp.hash-rejects-out-of-range-bucket");
     }
     {

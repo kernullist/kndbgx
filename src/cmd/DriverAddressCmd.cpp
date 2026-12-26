@@ -55,7 +55,7 @@ void DriverAddressCommand(Ctx &ctx)
         ctx.Out.Fail(kncore::Status::InvalidInput, L"Select a retained mapper result id");
         return;
     }
-    if (subject->Data.CommandId != L"!mapper")
+    if (subject->Data.CommandId != L"!mapper" || !evidence::UsableAddressSource(subject->Data))
     {
         ctx.Out.Fail(kncore::Status::InvalidInput, L"Expected a retained !mapper result");
         return;
@@ -81,9 +81,12 @@ void DriverAddressCommand(Ctx &ctx)
     subjectRow.Set(L"inLoadedModuleList", candidate.Get(L"inLoadedModuleList"));
     subjectRow.Set(L"pageExecutable", candidate.Get(L"pageExecutable"));
     subjectRow.Set(L"pageWritable", candidate.Get(L"pageWritable"));
-    const bool navigable = NavigationAllowed(subject->Data, current);
+    const bool navigable = range.Usable && NavigationAllowed(subject->Data, current);
+    result.Analysis = knjson::Value::MakeObject();
+    result.Analysis.Set(L"captureIsCurrent", knjson::Value(navigable));
+    result.Analysis.Set(L"sourceTarget", subject->Data.Stamp.ToJson());
     subjectRow.Set(L"navigable", knjson::Value(navigable));
-    subjectRow.Set(L"navigationReason", knjson::Value(navigable ? L"CaptureIsCurrentTarget"
+    subjectRow.Set(L"navigationReason", knjson::Value(!range.Usable ? L"CandidateRangeUnusable" : navigable ? L"CaptureIsCurrentTarget"
                                                               : L"Retained capture is not the current target"));
     subjectRow.Set(L"interpretation",
         knjson::Value(L"Address references are separate observations of the same capture; they are not execution history"));
@@ -115,6 +118,20 @@ void DriverAddressCommand(Ctx &ctx)
             {
                 EmitGap(ctx, L"SourceNotRetained", ctx.Args[i]);
                 continue;
+            }
+            if (stored->Data.Stamp != subject->Data.Stamp)
+            {
+                EmitGap(ctx, L"SourceCaptureMismatch", ctx.Args[i]);
+                continue;
+            }
+            if (stored->Id == subject->Id || !evidence::UsableAddressSource(stored->Data))
+            {
+                EmitGap(ctx, L"SourceObservationUnavailable", ctx.Args[i]);
+                continue;
+            }
+            if (stored->Data.State == kncore::Status::Partial)
+            {
+                EmitGap(ctx, L"SourceObservationPartial", ctx.Args[i]);
             }
             sources.emplace_back(ctx.Args[i], std::move(stored));
         }
@@ -178,7 +195,8 @@ void DriverAddressCommand(Ctx &ctx)
     std::set<std::wstring> owners;
     for (const auto &source : sources)
     {
-        if (source.second == nullptr || !(source.second->Data.Stamp == subject->Data.Stamp))
+        if (source.second == nullptr || source.second->Data.Stamp != subject->Data.Stamp ||
+            !evidence::UsableAddressSource(source.second->Data) || source.second->Data.CommandId != L"lm")
         {
             continue;
         }
@@ -195,15 +213,17 @@ void DriverAddressCommand(Ctx &ctx)
             {
                 continue;
             }
-            if (range.Base >= base && range.Base - base < size)
+            if (range.Base < base + size && base < range.Base + range.Size)
             {
-                owners.insert(row.Get(L"moduleIdentity").AsString(L"") + L":" + row.Get(L"name").AsString(L""));
+                owners.insert(kncore::Hex(base) + L":" + kncore::Hex(size) + L":" + row.Get(L"moduleIdentity").AsString(L"") +
+                              L":" + row.Get(L"name").AsString(L""));
             }
         }
     }
-    if (owners.size() > 1)
+    if (!owners.empty())
     {
-        EmitContradiction(ctx, L"OverlappingModuleOwners", std::to_wstring(owners.size()) + L" module rows contain the candidate base");
+        EmitContradiction(ctx, owners.size() > 1 ? L"OverlappingModuleOwners" : L"KnownModuleOverlap",
+                          std::to_wstring(owners.size()) + L" module ranges overlap the candidate");
     }
 
     auto verdict = knjson::Value::MakeObject();

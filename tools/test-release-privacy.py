@@ -267,7 +267,7 @@ class PrivacyTests(unittest.TestCase):
 
     def test_packaged_support_profile_links_resolve_to_exact_profile_bytes(self):
         def content(root, name):
-            if name == 'docs/SUPPORT.md' or name.startswith('profiles/'):
+            if name in ('docs/SUPPORT.md', 'README.md', 'README.ko.md', 'docs/DRIVER_INVESTIGATION.ko.md') or name.startswith('profiles/'):
                 return (root / name).read_bytes()
             if name.endswith('.png'):
                 return self.png()
@@ -287,6 +287,12 @@ class PrivacyTests(unittest.TestCase):
                 links = re.findall(r'\]\((\.\./profiles/[^)#]+\.json)\)', support)
                 self.assertTrue(links)
                 manifest = json.loads(archive.read('release-manifest.json'))
+                guide = 'docs/DRIVER_INVESTIGATION.ko.md'
+                for readme in ('README.md', 'README.ko.md'):
+                    self.assertIn('](' + guide + ')', archive.read(readme).decode('utf-8'))
+                self.assertIn(guide, archive.namelist())
+                self.assertEqual(archive.read(guide), (release.ROOT / guide).read_bytes())
+                self.assertEqual(manifest['files'][guide], release.digest(archive.read(guide)))
                 for link in links:
                     name = posixpath.normpath('docs/' + link)
                     with self.subTest(profile=name):

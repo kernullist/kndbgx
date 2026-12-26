@@ -187,19 +187,26 @@ const kncore::Result &ObjectDirectoryWalker::Report() const
 
 bool ObjectDirectoryWalker::VisitDirectory(const wchar_t *directoryName, const DirectoryVisitor &visitor, std::wstring *error)
 {
-    return VisitDirectoryNamed(
+    kncore::WalkBudget budget;
+    return VisitDirectoryEntries(
         directoryName,
         [&visitor](ULONG64 body, const std::wstring &)
         {
             return visitor(body);
         },
-        error);
+        error, budget, false);
 }
 
 bool ObjectDirectoryWalker::VisitDirectoryNamed(const wchar_t *directoryName, const NamedDirectoryVisitor &visitor,
                                                 std::wstring *error)
 {
     kncore::WalkBudget budget;
+    return VisitDirectoryEntries(directoryName, visitor, error, budget, true);
+}
+
+bool ObjectDirectoryWalker::VisitDirectoryEntries(const wchar_t *directoryName, const NamedDirectoryVisitor &visitor,
+                                                  std::wstring *error, kncore::WalkBudget &budget, bool readEntryNames)
+{
     budget.Cancelled = [&]()
     {
         return session_.Cancelled();
@@ -213,7 +220,7 @@ bool ObjectDirectoryWalker::VisitDirectoryNamed(const wchar_t *directoryName, co
         }
         unsigned directoryType = 0;
         const auto headerBody = layout_.Field(L"nt", L"_OBJECT_HEADER", L"Body");
-        if (!ResolveTypeIndex(L"Directory", &directoryType) || !headerBody || rootDirectory_ < headerBody->Offset ||
+        if (!ResolveTypeIndex(L"Directory", &directoryType, L"ObpDirectoryObjectType") || !headerBody || rootDirectory_ < headerBody->Offset ||
             DecodeTypeIndex(rootDirectory_ - headerBody->Offset) != directoryType)
         {
             budget.Stop(kncore::Status::Unavailable, L"ObjectCookieDecodeNotCorroboratedByRootType");
@@ -245,7 +252,17 @@ bool ObjectDirectoryWalker::VisitDirectoryNamed(const wchar_t *directoryName, co
         }
         budget.Stopped = false;
         budget.Report.Collected.StopReason = L"TargetDirectoryWalk";
-        EntriesNamed(found, budget, visitor);
+        if (readEntryNames)
+        {
+            EntriesNamed(found, budget, visitor);
+        }
+        else
+        {
+            Entries(found, budget, [&](ULONG64 body)
+            {
+                return visitor(body, {});
+            });
+        }
         budget.Complete();
     } while (false);
     Finish(budget, error);

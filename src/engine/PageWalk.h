@@ -50,6 +50,7 @@ struct PageWalkResult
     int LevelCount; // number of populated entries
 
     bool Present;
+    bool NonPresentEntry = false;
     bool LargePage;          // 2 MB or 1 GB leaf above the PTE level
     int LargePageLevel;      // -1 when not large; index into arrays
     ULONG PageSize;          // 0x1000 / 0x200000 / 0x40000000

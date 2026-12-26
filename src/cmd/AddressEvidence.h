@@ -114,8 +114,14 @@ inline bool RoutineValuedField(const std::wstring &field)
 {
     return field == L"routine" || field == L"preRoutine" || field == L"postRoutine" || field == L"handler" ||
         field == L"classifyRoutine" || field == L"notifyRoutine" || field == L"flowDeleteRoutine" || field == L"driverInit" ||
-        field == L"driverUnload" || field == L"driverStartIo" || field == L"DispatchRoutine" || field == L"StartAddress" ||
-        field == L"entryRoutine" || field == L"dispatchSlot" || field == L"filterHandler";
+        field == L"driverUnload" || field == L"driverStartIo" || field == L"DispatchRoutine" ||
+        field == L"entryRoutine" || field == L"filterHandler";
+}
+
+inline bool UsableAddressSource(const kncore::Result &source)
+{
+    return (source.State == kncore::Status::Success || source.State == kncore::Status::Partial) &&
+           source.CommandId != L"driver-address" && kncore::ResultHasTargetAddresses(source);
 }
 
 inline bool OwnershipDerived(const std::wstring &ownership)
@@ -137,7 +143,7 @@ inline std::vector<ReferenceHit> ReferencesInRange(
             continue;
         }
         // Only the same capture can place an address in this range.
-        if (!(source.second->Data.Stamp == capture))
+        if (source.second->Data.Stamp != capture || !UsableAddressSource(source.second->Data))
         {
             continue;
         }

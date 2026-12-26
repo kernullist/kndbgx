@@ -3,6 +3,7 @@
 #include "CollectorRegression.h"
 #include "SnapshotRpcRegression.h"
 #include "../core/KernelSymbolProfile.h"
+#include "../core/WfpProfile.h"
 #include "../core/EtwRead.h"
 #include "../cmd/Dispatcher.h"
 #include "../ui/Bridge.h"
@@ -59,6 +60,108 @@ template <typename Check> void RunKernelSymbolRegression(Check check)
         memory.Bytes.erase(address);
         check(std::wstring_view(VerifyKernelProfile(memory, identity, family, resolve)) == L"KernelProfileBytesUnavailable",
               "symbols.missing-dump-page-does-not-activate-private-layout");
+    }
+    {
+        const ModuleIdentity nt{L"{C66CB99A-9B4D-22E7-ADF0-F4EE888CBB4D}", 1, 0x8664, 0x27ac74e7, 0x1459000, base, true};
+        const ModuleIdentity ci{L"{813E8860-8695-FB5B-4354-CA4E4B7F9FE5}", 1, 0x8664, 0x520d692b, 0x11a000, base, true};
+        const ModuleIdentity gui{L"{09712CA1-AD23-2CB6-D56C-8AB90BFFAB63}", 1, 0x8664, 0xb6a193aa, 0xc8000, base, true};
+        const ModuleIdentity net{L"{A1885A60-3DDF-AFDA-A5D6-3FF5BB97FBC2}", 1, 0x8664, 0xef5e31f5, 0xb9000, base, true};
+        const ModuleIdentity fw{L"{00828035-FC12-EF37-59D5-9CD761C9013D}", 1, 0x8664, 0xa53bd030, 0x8a000, base, true};
+        using Symbols = std::map<std::wstring, uint64_t>;
+        const auto verify = [&](const ModuleIdentity &target, std::span<const CallbackCodeWindow> windows,
+                                Symbols globals, const auto &probe)
+        {
+            ByteFixture fixture;
+            for (const auto &item : windows)
+            {
+                globals[item.Symbol] = base + item.SymbolRva;
+                const std::wstring hex(item.Bytes);
+                for (size_t i = 0; i < hex.size(); i += 2)
+                {
+                    fixture.Put(base + item.SymbolRva + item.Offset + i / 2, std::stoul(hex.substr(i, 2), nullptr, 16), 1);
+                }
+            }
+            const auto lookup = [&](const wchar_t *name) -> std::optional<uint64_t>
+            {
+                const auto found = globals.find(name);
+                return found == globals.end() ? std::nullopt : std::optional<uint64_t>(found->second);
+            };
+            const auto matches = [&](const ModuleIdentity &image)
+            {
+                return std::wstring_view(probe(fixture, image, lookup)) == L"Verified";
+            };
+            check(matches(target), "3501.reviewed-profile-and-exact-bytes");
+            const auto requests = fixture.Reads;
+            auto stale = target;
+            stale.PdbAge++;
+            check(!matches(stale) && fixture.Reads == requests, "3501.wrong-age-before-read");
+            stale = target;
+            stale.Timestamp++;
+            check(!matches(stale) && fixture.Reads == requests, "3501.wrong-image-before-read");
+            const auto &first = windows.front();
+            globals[first.Symbol]++;
+            check(!matches(target), "3501.moved-public-symbol-refused");
+            globals[first.Symbol]--;
+            const auto slot = base + first.SymbolRva + first.Offset;
+            fixture.Bytes[slot] ^= 1;
+            check(!matches(target), "3501.modified-image-refused");
+            fixture.Bytes.erase(slot);
+            check(!matches(target), "3501.missing-image-page-refused");
+        };
+        const auto kernel = [&](const ModuleIdentity &image, KernelLayoutFamily group,
+                                std::span<const CallbackCodeWindow> windows, const auto &globals)
+        {
+            Symbols addresses;
+            for (const auto &[name, offset] : globals)
+            {
+                addresses[name] = base + offset;
+            }
+            verify(image, windows, addresses, [group](TargetReader &reader, const ModuleIdentity &id, const auto &lookup)
+            {
+                return VerifyKernelProfile(reader, id, group, lookup);
+            });
+        };
+        kernel(nt, KernelLayoutFamily::AlpcPorts, build3501::alpc, build3501::alpcSymbols);
+        kernel(nt, KernelLayoutFamily::ObjectTypes, build3501::types, build3501::typesSymbols);
+        kernel(nt, KernelLayoutFamily::ObjectNames, build3501::names, build3501::namesSymbols);
+        kernel(nt, KernelLayoutFamily::HostSilo, build3501::silo, build3501::siloSymbols);
+        kernel(nt, KernelLayoutFamily::Nmi, build3501::nmi, build3501::nmiSymbols);
+        kernel(nt, KernelLayoutFamily::Unloaded, build3501::unloaded, build3501::unloadedSymbols);
+        kernel(nt, KernelLayoutFamily::Piddb, build3501::piddb, build3501::piddbSymbols);
+        kernel(nt, KernelLayoutFamily::ShadowService, build3501::shadow, build3501::shadowSymbols);
+        kernel(ci, KernelLayoutFamily::CiHash, build3501::ciHash, build3501::ciHashSymbols);
+        kernel(gui, KernelLayoutFamily::Win32kDispatch, build3501::dispatch, build3501::dispatchSymbols);
+        kernel(nt, KernelLayoutFamily::FilteredService, build3501::filtered, build3501::filteredSymbols);
+        kernel(gui, KernelLayoutFamily::Win32kService, build3501::services, build3501::servicesSymbols);
+        for (const auto family : {CallbackFamily::Process, CallbackFamily::Thread, CallbackFamily::Image,
+                                  CallbackFamily::Object, CallbackFamily::Registry})
+        {
+            Symbols globals{{L"CallbackListHead", base + 0xefc610}, {L"CmpCallBackCount", base + 0xeeff4c},
+                            {L"PspCreateProcessNotifyRoutine", base + 0xf0ad20}, {L"PspCreateThreadNotifyRoutine", base + 0xf0af20},
+                            {L"PspLoadImageNotifyRoutine", base + 0xf0ab20}};
+            verify(nt, CallbackWindows3501(family), globals, [family](TargetReader &reader, const ModuleIdentity &id, const auto &lookup)
+            {
+                return VerifyCallbackProfile(reader, id, family, lookup);
+            });
+        }
+        const auto wfp = [&](const ModuleIdentity &image, const wchar_t *module, std::span<const CallbackCodeWindow> windows)
+        {
+            Symbols globals{{L"gWfpGlobal", base + 0x96ab8}, {L"gFwppCallouts", base + 0x48860}};
+            verify(image, windows, globals, [module](TargetReader &reader, const ModuleIdentity &id, const auto &lookup)
+            {
+                return VerifyWfpProfile(reader, id, module, lookup);
+            });
+        };
+        wfp(nt, L"nt", build3501::kernelHash);
+        wfp(net, L"NETIO", build3501::netio);
+        wfp(fw, L"fwpkclnt", build3501::fwpkclnt);
+        ByteFixture unavailable;
+        check(std::wstring_view(VerifyKernelProfile(unavailable, nt, KernelLayoutFamily::TimerDpc,
+                  [](const wchar_t *) -> std::optional<uint64_t>
+                  {
+                      return {};
+                  })) == L"NoMatchingKernelProfile" && unavailable.Reads == 0,
+              "3501.unverified-timer-does-not-inherit-legacy-profile");
     }
     std::optional<FieldInfo> missing;
     check(ProfilePointerStorageAllowed(missing, true, 8) && !ProfilePointerStorageAllowed(missing, false, 8),

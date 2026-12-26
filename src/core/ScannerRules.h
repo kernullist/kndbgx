@@ -5,11 +5,29 @@
 
 namespace kncore
 {
+inline void StartIdtTraversal(WalkBudget &budget, bool stable, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now())
+{
+    // A cold serial KD read of the next CPU's table can exceed five seconds.
+    // All processors share this deadline, including individual gate retries.
+    budget.StartTraversal(now, std::chrono::seconds(stable ? 30 : 5));
+}
+
 inline void StartMinifilterTraversal(WalkBudget &budget,
                                     std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now())
 {
     // All frames, filters and operation arrays share one cancellable deadline.
     budget.StartTraversal(now, std::chrono::seconds(60));
+}
+
+inline bool ValidMinifilterOperation(uint32_t size, const std::optional<FieldInfo> &major,
+                                     const std::optional<FieldInfo> &pre, const std::optional<FieldInfo> &post)
+{
+    const auto field = [size](const std::optional<FieldInfo> &item, uint32_t width)
+    {
+        return item && item->Size == width && !item->BitOffset && !item->BitWidth && item->ValidFor(size);
+    };
+    return size <= 256 && field(major, 1) && field(pre, 8) && field(post, 8) &&
+           major->Offset < pre->Offset && pre->Offset + pre->Size <= post->Offset;
 }
 
 inline std::optional<uint32_t> MandatoryLabelRid(std::span<const unsigned char> sid)

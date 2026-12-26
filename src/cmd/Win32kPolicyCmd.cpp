@@ -56,6 +56,9 @@ void ScanWin32kPolicy(Ctx &ctx, const std::wstring &selector)
         fieldMatches(L"UniqueProcessId", 0x1d0, 8, kncore::FieldKind::Pointer);
     const auto created = layout.Field(L"nt", L"_EPROCESS", L"CreateTime");
     const bool createdMatches = created && created->Offset == 0x1f8 && created->Size == 8 && !created->BitOffset && !created->BitWidth;
+    const bool current = nt && kncore::build3501::Nt(*nt);
+    const auto offsets = kncore::PolicyLayout(current);
+    const auto &routes = current ? kncore::Win32kRoutes3501 : kncore::Win32kRoutes;
     uint32_t limit = 0;
     bool verified = nt && image && base && fields && createdMatches && descriptorAddress &&
         layout.VerifyProfile(kncore::KernelLayoutFamily::FilteredService) &&
@@ -65,11 +68,11 @@ void ScanWin32kPolicy(Ctx &ctx, const std::wstring &selector)
             {
                 return layout.Address(module, symbol);
             }, hash) &&
-        setup.ReadExact(kncore::AddressSpace::Virtual, image->Base + 0xa5074, &limit) && limit == 1497;
+        setup.ReadExact(kncore::AddressSpace::Virtual, image->Base + offsets.Limit, &limit) && limit == 1497;
     if (verified)
     {
         descriptor = kncore::ReadServiceDescriptor(setup, *descriptorAddress + 32);
-        verified = descriptor && kncore::ServiceDescriptorMatches(*descriptor, image->Base + 0xa3330, limit, image->Base + 0xa5078);
+        verified = descriptor && kncore::ServiceDescriptorMatches(*descriptor, image->Base + offsets.FilterTable, limit, image->Base + offsets.Limit + 4);
     }
     if (!budget.CanRead())
     {
@@ -94,7 +97,7 @@ void ScanWin32kPolicy(Ctx &ctx, const std::wstring &selector)
     budget.StartTraversal(std::chrono::steady_clock::now(), std::chrono::seconds(120));
     kncore::NamespaceReadMeter measured(ctx.Session);
     kncore::Win32kPolicySnapshot snapshot;
-    snapshot.Capture(measured, architecture, processes, image->Base, nt->Base, base->Base, budget, hash);
+    snapshot.Capture(measured, architecture, processes, image->Base, nt->Base, base->Base, budget, hash, current);
     budget.Report.Collected.Expected = processes.size() * (selector.empty() ? 1 : 1497);
     for (const auto &process : processes)
     {
@@ -104,7 +107,7 @@ void ScanWin32kPolicy(Ctx &ctx, const std::wstring &selector)
         }
         const auto policy = kncore::ReadWin32kProcessPolicy(snapshot.Memory, architecture, process);
         const auto session = snapshot.Session(policy);
-        auto summary = kncore::Win32kPolicyRow(policy, session);
+        auto summary = kncore::Win32kPolicyRow(policy, session, current);
         uint64_t allowed = 0, blocked = 0, audited = 0, unknown = 0, notApplicable = 0;
         for (uint32_t index = 0; index < 1497 && kncore::CheckWalkDeadline(budget); ++index)
         {
@@ -119,14 +122,14 @@ void ScanWin32kPolicy(Ctx &ctx, const std::wstring &selector)
             {
                 auto row = summary;
                 row.Set(L"kind", knjson::Value(L"Win32kServicePolicy"));
-                row.Set(L"serviceName", knjson::Value(kncore::Win32kRoutes[index].Name));
+                row.Set(L"serviceName", knjson::Value(routes[index].Name));
                 row.Set(L"serviceId", knjson::Value(kncore::Hex(0x1000 + index)));
                 row.Set(L"index", knjson::Value(std::to_wstring(index)));
                 row.Set(L"filterDecision", knjson::Value(decision.Value));
                 row.Set(L"policyReason", knjson::Value(decision.Reason));
                 row.Set(L"filterBit", decision.Bit ? knjson::Value(*decision.Bit) : knjson::Value());
-                row.Set(L"entryRoutine", knjson::Value(kncore::Hex(image->Base + 0x2fcc0 + uint64_t(index) * 176)));
-                const auto rawReturn = snapshot.Memory.Number(image->Base + 0xa4a94 + index, 1);
+                row.Set(L"entryRoutine", knjson::Value(kncore::Hex(image->Base + offsets.Wrappers + uint64_t(index) * 176)));
+                const auto rawReturn = snapshot.Memory.Number(image->Base + offsets.Returns + index, 1);
                 row.Set(L"filteredReturn", snapshot.Verified[index] && rawReturn ?
                     knjson::Value(kncore::Hex(kncore::FilteredServiceReturn(static_cast<uint8_t>(*rawReturn)))) : knjson::Value());
                 ++budget.Report.Collected.Visited;
@@ -155,7 +158,7 @@ void ScanWin32kPolicy(Ctx &ctx, const std::wstring &selector)
     {
         kncore::RecheckServiceDescriptor(ctx.Session, *descriptorAddress + 32, *descriptor, budget);
     }
-    kncore::RecheckServiceLimit(ctx.Session, image->Base + 0xa5074, limit, budget, L"Win32kPolicyServiceLimitChanged");
+    kncore::RecheckServiceLimit(ctx.Session, image->Base + offsets.Limit, limit, budget, L"Win32kPolicyServiceLimitChanged");
     budget.Report.Analysis = knjson::Value::MakeObject();
     budget.Report.Analysis.Set(L"policyTargetReads", knjson::Value(std::to_wstring(measured.Requests)));
     budget.Report.Analysis.Set(L"policyRequestedBytes", knjson::Value(std::to_wstring(measured.Bytes)));

@@ -43,7 +43,8 @@ void ScanNmi(Ctx &ctx)
     const bool headRead = ctx.Session.ReadExact(kncore::AddressSpace::Virtual, *head, &first);
     if (!compatible || !next || next->Size != 8 || !routine || routine->Size != 8 || !headRead)
     {
-        UnknownScope(ctx, budget, L"NMI", L"Callback layout unavailable; no guessed node dereference");
+        UnknownScope(ctx, budget, L"NMI", L"Callback layout unavailable; no guessed node dereference",
+                     L"NmiCallbackLayoutUnverified");
         auto row = knjson::Value::MakeObject();
         row.Set(L"kind", knjson::Value(L"RawSymbolObservation"));
         row.Set(L"symbol", knjson::Value(L"NmiCallbackList"));
@@ -72,6 +73,50 @@ void ScanNmi(Ctx &ctx)
     FinishCollection(ctx, budget);
 }
 
+// WDK 10.0.28000.0 ntddk.h HAL_DISPATCH, AMD64 version 7. The version
+// and spare slots are not routines. Only the public table uses this ABI.
+static std::optional<kncore::LayoutDescriptor> PublicHal3501(knengine::LayoutResolver &layout,
+                                                            kncore::TargetReader &reader, uint64_t address)
+{
+    const auto nt = layout.Identity(L"nt");
+    uint32_t version = 0;
+    if (!nt || !kncore::build3501::Nt(*nt) || address != nt->Base + 0xe00630 ||
+        !layout.PublicOnlySymbol(L"nt", L"HalDispatchTable") ||
+        !reader.ReadExact(kncore::AddressSpace::Virtual, address, &version) || version != 7)
+    {
+        return {};
+    }
+    constexpr const wchar_t *slots[] = {
+        nullptr, L"HalQuerySystemInformation", L"HalSetSystemInformation",
+        L"HalQueryBusSlots", nullptr, L"HalExamineMBR",
+        L"HalIoReadPartitionTable", L"HalIoSetPartitionInformation", L"HalIoWritePartitionTable",
+        L"HalReferenceHandlerForBus", L"HalReferenceBusHandler", L"HalDereferenceBusHandler",
+        L"HalInitPnpDriver", L"HalInitPowerManagement", L"HalGetDmaAdapter",
+        L"HalGetInterruptTranslator", L"HalStartMirroring", L"HalEndMirroring",
+        L"HalMirrorPhysicalMemory", L"HalEndOfBoot", L"HalMirrorVerify",
+        L"HalGetCachedAcpiTable", L"HalSetPciErrorHandlerCallback", L"HalGetPrmCache",
+        L"HalInvokePrmFwHandler", L"HalFfaMsgSendDirectReq2", L"HalFfaRunTarget",
+        L"HalFfaRegisterNotification", L"HalFfaUnregisterNotification",
+    };
+    kncore::LayoutDescriptor result;
+    result.Identity = *nt;
+    result.Size = static_cast<uint32_t>(std::size(slots) * 8);
+    result.TypeName = L"HAL_DISPATCH";
+    result.Complete = true;
+    for (uint32_t index = 0; index < std::size(slots); ++index)
+    {
+        if (slots[index] != nullptr)
+        {
+            auto field = kncore::KernelProfileField(index * 8, 8);
+            field.Source = L"WDK-28000-HAL_DISPATCH-v7";
+            field.Kind = kncore::FieldKind::Pointer;
+            field.FunctionPointer = true;
+            result.Fields.emplace(slots[index], field);
+        }
+    }
+    return result;
+}
+
 void ScanHal(Ctx &ctx)
 {
     kncore::WalkBudget budget;
@@ -91,11 +136,21 @@ void ScanHal(Ctx &ctx)
         {
             type = layout.Describe(L"nt", table.first == std::wstring(L"HalDispatchTable") ? L"HAL_DISPATCH" : L"_HAL_PRIVATE_DISPATCH");
         }
+        if (!type && address && std::wstring_view(table.first) == L"HalDispatchTable")
+        {
+            type = PublicHal3501(layout, ctx.Session, *address);
+            if (type)
+            {
+                budget.Report.LayoutProfile += L";WDK-28000-HAL_DISPATCH-v7";
+            }
+        }
         if (!address || !type)
         {
-            UnknownScope(ctx, budget, table.first, L"Matched table type or symbol unavailable");
+            UnknownScope(ctx, budget, table.first, !address ? L"Table symbol unavailable" : L"Table type unavailable in matched PDB",
+                         !address ? L"HalTableSymbolUnavailable" : L"HalTableTypeUnavailable");
             continue;
         }
+        const auto previous = budget.Report.Collected.Expected;
         for (const auto &[name, field] : type->Fields)
         {
             if (!CheckCollection(ctx, budget))
@@ -122,9 +177,13 @@ void ScanHal(Ctx &ctx)
                                                   *address + field.Offset, routine, kncore::RoutinePresence::Optional);
             EmitRow(ctx, budget, row);
         }
-        if (!type->Complete)
+        if (budget.Report.Collected.Expected == previous && !budget.Stopped)
         {
-            UnknownScope(ctx, budget, table.first, L"Some PDB fields unavailable");
+            UnknownScope(ctx, budget, table.first, L"No verified function pointer fields", L"HalFunctionFieldsUnavailable");
+        }
+        else if (!type->Complete)
+        {
+            UnknownScope(ctx, budget, table.first, L"Some PDB fields unavailable", L"HalTableFieldsIncomplete");
         }
     }
     FinishCollection(ctx, budget);
@@ -300,7 +359,8 @@ void ScanEtwLoggers(Ctx &ctx)
     }
     if (!collectedTarget)
     {
-        UnknownScope(ctx, budget, L"Target ETW", L"Global storage/type relationship unavailable; no fixed EtwpDebuggerData stride");
+        UnknownScope(ctx, budget, L"Target ETW", L"Global storage/type relationship unavailable; no fixed EtwpDebuggerData stride",
+                     L"EtwStorageLayoutUnverified");
         if (SessionIsLocalLiveKernel(ctx.Session))
         {
             HostEtw(ctx, budget);

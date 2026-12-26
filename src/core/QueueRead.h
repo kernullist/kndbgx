@@ -77,6 +77,12 @@ class QueueReadCache final : public TargetReader
         }
     }
 
+    // Single-record inventories reuse the first slot, replacing it on every object.
+    void PrepareRecord(uint64_t object, std::initializer_list<std::optional<FieldInfo>> fields)
+    {
+        PrepareRecord(Heads, object, fields);
+    }
+
     ReadResult Read(AddressSpace space, uint64_t address, size_t length) override
     {
         if (!CheckBudget())

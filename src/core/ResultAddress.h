@@ -14,6 +14,12 @@ inline bool RoutineRecordKind(std::wstring_view kind)
 
 inline bool ResultHasTargetAddresses(const Result &source)
 {
+    // Reports can be generated long after their source capture, against another target.
+    if (source.CommandId == L"driver-sessions" || source.CommandId == L"driver-timeline" || source.CommandId == L"driver-handoff" ||
+        (source.CommandId == L"driver-address" && !source.Analysis.Get(L"captureIsCurrent").AsBool(false)))
+    {
+        return false;
+    }
     return !source.Consistency.starts_with(L"immutable-file") && source.Source != L"HostDumpMetadata" &&
         !source.Source.starts_with(L"host-file:") && !source.Source.starts_with(L"HostFiles:") &&
         source.Source != L"SnapshotArtifacts" && source.Source != L"LegacyTextImport";
@@ -94,7 +100,7 @@ inline knjson::Value ResultAddressFields(const knjson::Value &row, const Result 
 {
     auto fields = knjson::Value::MakeArray();
     const auto kind = row.Get(L"kind").AsString(L"");
-    if ((source != nullptr && !ResultHasTargetAddresses(*source)) || !row.IsObject() ||
+    if ((source != nullptr && !ResultHasTargetAddresses(*source)) || !row.IsObject() || row.Get(L"historical").AsBool(false) ||
         kind == L"SnapshotDifference" || kind == L"RecordReference")
     {
         return fields;

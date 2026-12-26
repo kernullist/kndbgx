@@ -37,6 +37,13 @@ template <typename Check> void RunCommandRecordRegression(Check check)
         check(!mode.Summary && mode.Permissions, "pool.permissions-without-explicit-mode-retain-allocation-default");
         PoolDisplayOptions payload(true);
         check(!payload.Summary && payload.Permissions, "pool.payload-retains-allocation-permission-view");
+        PoolPermissionGaps gaps;
+        BigPoolEntry entry;
+        gaps.Record(entry);
+        check(gaps.Incomplete == 1 && gaps.AdditionalUnknown == 0, "pool.class-and-permission-gaps-count-one-allocation");
+        entry.NonPagedKnown = true;
+        gaps.Record(entry);
+        check(gaps.Incomplete == 2 && gaps.AdditionalUnknown == 1, "pool.permission-only-gap-counted-once");
     }
     {
         ByteFixture memory;
@@ -304,6 +311,16 @@ template <typename Check> void RunCommandRecordRegression(Check check)
         code.Bytes.erase(base + window.SymbolRva + window.Offset);
         check(verify(identity) == L"KernelProfileBytesUnavailable", "records.unreadable-code-cannot-validate-layout");
     }
+    const auto observation = DebuggerUnloadObservation(architecture, L"fixture.sys", base, 0x1000);
+    check(observation.Get(L"kind").AsString(L"") == L"DebuggerUnloadedModule" &&
+              observation.Get(L"historical").AsBool(false) && !observation.Get(L"identityComplete").AsBool(true) &&
+              observation.Get(L"CurrentTime").IsNull() && observation.Get(L"EndAddress").AsString(L"") == Hex(root),
+          "history.debugger-unload-range-is-distinct-from-a-timed-kernel-record");
+    check(DebuggerUnloadObservation(architecture, L"", base, 1).IsNull() &&
+              DebuggerUnloadObservation(architecture, L"fixture.sys", 0x1000, 1).IsNull() &&
+              DebuggerUnloadObservation(architecture, L"fixture.sys", base, 0).IsNull() &&
+              DebuggerUnloadObservation(architecture, L"fixture.sys", UINT64_MAX - 1, 2).IsNull(),
+          "history.debugger-unload-rejects-missing-name-user-empty-and-wrapping-ranges");
     Result combined;
     combined.Collected.Complete = true;
     auto child = result;
@@ -324,8 +341,22 @@ template <typename Check> void RunCommandRecordRegression(Check check)
     capped.Collected.Complete = true;
     check(!AppendHistoryCollection(capped, child, 1) && capped.Rows.Items().size() == 1 &&
               capped.Collected.StopReason == L"CompositeRowLimit", "mapper.flattened-records-respect-global-row-limit");
+    for (const auto status : {Status::Cancelled, Status::StaleContext, Status::EngineError, Status::InternalFault, Status::Unavailable})
+    {
+        Result interrupted;
+        interrupted.State = status;
+        interrupted.Collected.StopReason = L"PrimaryFailure";
+        check(!AppendHistoryCollection(interrupted, child) && interrupted.State == status &&
+                  interrupted.Collected.StopReason == L"PrimaryFailure",
+              "mapper.incomplete-history-does-not-downgrade-primary-failures");
+    }
+    combined.Collected.StopReason = L"CollectionBudget";
+    check(AppendHistoryCollection(combined, child) && combined.Collected.StopReason == L"CollectionBudget",
+          "mapper.partial-child-preserves-primary-budget-reason");
     child.State = Status::Cancelled;
-    check(!AppendHistoryCollection(combined, child) && combined.State == Status::Cancelled,
+    child.Collected.StopReason = L"Cancelled";
+    check(!AppendHistoryCollection(combined, child) && combined.State == Status::Cancelled &&
+              combined.Collected.StopReason == L"Cancelled",
           "mapper.cancelled-child-stops-composition-with-terminal-status");
 }
 } // namespace knself

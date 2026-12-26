@@ -13,7 +13,7 @@ from privacy import check_repository, git_names, load_private_terms, private_pat
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-VERSION = "0.2.0-preview.10"
+VERSION = "0.2.0-preview.11"
 
 
 def digest(data):
@@ -244,6 +244,7 @@ def package(configuration, output, private_patterns=()):
     for name in ("LICENSE", "README.md", "README.ko.md", "THIRD_PARTY_NOTICES.md",
                  "docs/COMMANDS.md", "docs/command-contract.json",
                  "docs/SUPPORT.md", "docs/VALIDATION.md", "docs/UX.md", "docs/WINDBG-LOAD.md",
+                 "docs/DRIVER_INVESTIGATION.ko.md",
                  "deps/dependencies.lock.json", "deps/webview2/LICENSE.txt"):
         files[name] = read_public_file(ROOT, name)
     for screenshot in ("workspace.png", "command-palette.png", "result-columns.png",
@@ -267,7 +268,7 @@ def package(configuration, output, private_patterns=()):
                     "nt-26100.8655-x64.json", "nt-28000.2952-callbacks-x64.json", "nt-28000.2952-piddb-x64.json",
                     "nt-28000.2952-symbols-x64.json", "ci-28000.2952-hash-cache-x64.json", "win32k-28000.2952-services-x64.json",
                     "win32kbase-28000.2952-filter-policy-x64.json", "netio-28000.2952-wfp-x64.json",
-                    "fwpkclnt-28000.2952-wfp-x64.json", "bfe-28000.2952-wfp-x64.json"):
+                    "fwpkclnt-28000.2952-wfp-x64.json", "bfe-28000.2952-wfp-x64.json", "28000.3501-x64.json"):
         name = "profiles/" + profile
         files[name] = read_public_file(ROOT, name)
     sources = source_manifest(private_patterns)

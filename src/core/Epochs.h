@@ -117,6 +117,15 @@ class EpochTracker
     {
         return walksInFlight_.load(std::memory_order_acquire);
     }
+    // Memory-derived hints must also expire on events masked for context restore.
+    void InvalidateMemory()
+    {
+        memoryGeneration_.fetch_add(1);
+    }
+    uint64_t MemoryGeneration() const
+    {
+        return memoryGeneration_.load();
+    }
     void SetWalksInFlight(unsigned value)
     {
         walksInFlight_.store(value, std::memory_order_release);
@@ -211,6 +220,7 @@ class EpochTracker
     }
     mutable std::mutex mutex_;
     mutable std::atomic<unsigned> walksInFlight_{0};
+    std::atomic<uint64_t> memoryGeneration_{0};
     SessionStamp stamp_;
     TargetObservation observed_;
     SessionState state_ = SessionState::Disconnected;

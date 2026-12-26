@@ -466,7 +466,8 @@ void ScanFwtable(Ctx &ctx)
     if (!compatible || !head || !links || links->Size != 16 || !callback || callback->Size != 8)
     {
         UnknownScope(ctx, budget, L"FirmwareProviders",
-                     L"Named provider record/link layout unavailable; byte-pattern guesses are not used");
+                     L"Named provider record/link layout unavailable; byte-pattern guesses are not used",
+                     !head ? L"FirmwareListSymbolUnavailable" : L"FirmwareProviderLayoutUnverified");
     }
     else
     {
